@@ -306,10 +306,7 @@ def webhook():
     
     # META siempre debe recibir un 200 rápido
     return jsonify({"status": "ok"}), 200
-
+with app.app_context():
+    db.create_all()
+    print("Base de datos verificada y tablas creadas.")
 if __name__ == '__main__':
-    # Inicialización de la base de datos asegurada
-    with app.app_context():
-        db.create_all()
-    # Ejecución local. En prod usar: gunicorn -w 4 -k gthread --threads 10 app:app
-    app.run(host='0.0.0.0', port=5000)
