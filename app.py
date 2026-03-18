@@ -5,7 +5,7 @@ from flask_sqlalchemy import SQLAlchemy
 
 app = Flask(__name__)
 
-# --- 1. CONFIGURACIÓN DB ---
+# --- 1. CONFIGURACIÓN DE BASE DE DATOS ---
 uri = os.getenv("DATABASE_URL", "sqlite:///feria_local.db")
 if uri.startswith("postgres://"):
     uri = uri.replace("postgres://", "postgresql://", 1)
@@ -14,7 +14,7 @@ app.config['SQLALCHEMY_DATABASE_URI'] = uri
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db = SQLAlchemy(app)
 
-# --- 2. MODELO DE DATOS (Estructura de 7 Pasos) ---
+# --- 2. MODELO DE DATOS (Los 7 pasos) ---
 class Usuario(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     telefono = db.Column(db.String(20), unique=True, nullable=False)
@@ -25,6 +25,7 @@ class Usuario(db.Model):
     es_criador = db.Column(db.String(10))
     asociacion = db.Column(db.String(100))
     nombre_criadero = db.Column(db.String(100))
+    prediccion = db.Column(db.String(200)) # Guardamos la predicción
 
 with app.app_context():
     db.create_all()
@@ -34,7 +35,7 @@ ACCESS_TOKEN = os.getenv('ACCESS_TOKEN')
 PHONE_ID = os.getenv('PHONE_ID')
 VERIFY_TOKEN = os.getenv('VERIFY_TOKEN', 'feria_equina_2026')
 
-# --- 4. FUNCIONES DE COMUNICACIÓN ---
+# --- 4. FUNCIONES DE ENVÍO ---
 def enviar_mensaje(telefono, texto):
     url = f"https://graph.facebook.com/v18.0/{PHONE_ID}/messages"
     headers = {"Authorization": f"Bearer {ACCESS_TOKEN}", "Content-Type": "application/json"}
@@ -51,7 +52,13 @@ def enviar_botones(telefono, texto, botones):
     }
     return requests.post(url, json=data, headers=headers)
 
-# --- 5. LÓGICA DEL WEBHOOK (Secuencia 1-7) ---
+# --- 5. WEBHOOK LÓGICA DE 7 PASOS ---
+@app.route('/webhook', methods=['GET'])
+def verificar():
+    if request.args.get('hub.verify_token') == VERIFY_TOKEN:
+        return request.args.get('hub.challenge'), 200
+    return "Error", 403
+
 @app.route('/webhook', methods=['POST'])
 def webhook():
     body = request.get_json()
@@ -61,7 +68,6 @@ def webhook():
             message = value['messages'][0]
             msg_from = message['from']
             
-            # Extraer respuesta (botón o texto)
             if message['type'] == 'interactive':
                 msg_input = message['interactive']['button_reply']['title']
                 msg_id = message['interactive']['button_reply']['id']
@@ -75,78 +81,77 @@ def webhook():
                 db.session.add(user)
                 db.session.commit()
 
-            # --- FLUJO DEFINIDO POR EL USUARIO ---
+            # --- FLUJO ESTRICTO DE 7 PASOS ---
 
-            # PASO 1: Términos y Condiciones
+            # 1. T&C
             if not user.acepto_terminos:
                 if msg_id == "btn_acepto":
                     user.acepto_terminos = True
                     user.paso_actual = 'paso_2_nombre'
                     db.session.commit()
-                    enviar_mensaje(msg_from, "✅ ¡Gracias! Iniciemos el registro.\n\n¿Cuál es tu *Nombre Completo*?")
-                elif msg_id == "btn_no":
-                    enviar_mensaje(msg_from, "Lo sentimos, debes aceptar los términos para usar el bot.")
+                    enviar_mensaje(msg_from, "✅ ¡Aceptado! Iniciemos.\n\n1️⃣ ¿Cuál es tu *Nombre Completo*?")
                 else:
-                    enviar_botones(msg_from, "¡Bienvenido! 🐴\nPor favor acepta los Términos y Condiciones para continuar.", 
+                    enviar_botones(msg_from, "¡Bienvenido! 🐴\nPara continuar, acepta los Términos y Condiciones.", 
                                    [("btn_acepto", "ACEPTO"), ("btn_no", "NO ACEPTO")])
 
-            # PASO 2: Nombre
+            # 2. NOMBRE
             elif user.paso_actual == 'paso_2_nombre':
                 user.nombre = msg_input
                 user.paso_actual = 'paso_3_cedula'
                 db.session.commit()
-                enviar_mensaje(msg_from, f"Gusto en saludarte, {user.nombre}. Ahora, por favor ingresa tu *Cédula*:")
+                enviar_mensaje(msg_from, f"Mucho gusto, {user.nombre}.\n\n2️⃣ Por favor, ingresa tu número de *Cédula*:")
 
-            # PASO 3: Cédula
+            # 3. CÉDULA
             elif user.paso_actual == 'paso_3_cedula':
                 user.cedula = msg_input
                 user.paso_actual = 'paso_4_criador'
                 db.session.commit()
-                enviar_botones(msg_from, "¿Eres criador de caballos?", [("si", "SÍ"), ("no", "NO")])
+                enviar_botones(msg_from, "3️⃣ ¿Eres criador de caballos?", [("si", "SÍ"), ("no", "NO")])
 
-            # PASO 4: ¿Es Criador?
+            # 4. ¿ES CRIADOR?
             elif user.paso_actual == 'paso_4_criador':
                 if msg_id == "si":
                     user.es_criador = "Sí"
                     user.paso_actual = 'paso_5_asociacion'
                     db.session.commit()
-                    enviar_botones(msg_from, "Selecciona tu Asociación:", [("as1", "ASOCABA"), ("as2", "ASDECCA"), ("as3", "ACODESILLA")])
+                    enviar_botones(msg_from, "4️⃣ Selecciona tu Asociación:", [("as1", "ASOCABA"), ("as2", "ASDECCA"), ("as3", "OTRA")])
                 else:
                     user.es_criador = "No"
-                    user.paso_actual = 'paso_7_prediccion'
+                    user.paso_actual = 'paso_7_prediccion' # Salta al paso 7
                     db.session.commit()
-                    enviar_mensaje(msg_from, "Registro completo. Pasemos a la acción. 🏇")
-                    enviar_mensaje(msg_from, "🏆 *Predicción de competencia:* ¿Quién crees que ganará la categoría en curso?")
+                    enviar_mensaje(msg_from, "Registro parcial completado. 🏇\n\n5️⃣ *Predicción:* ¿Quién crees que ganará la competencia en curso?")
 
-            # PASO 5: Asociación (Solo si es criador)
+            # 5. ASOCIACIÓN (Solo criadores)
             elif user.paso_actual == 'paso_5_asociacion':
                 user.asociacion = msg_input
                 user.paso_actual = 'paso_6_criadero'
                 db.session.commit()
-                enviar_mensaje(msg_from, f"¿Cuál es el nombre de tu *Criadero*?")
+                enviar_mensaje(msg_from, "5️⃣ ¿Cuál es el nombre de tu *Criadero*?")
 
-            # PASO 6: Nombre del Criadero
+            # 6. NOMBRE CRIADERO (Solo criadores)
             elif user.paso_actual == 'paso_6_criadero':
                 user.nombre_criadero = msg_input
                 user.paso_actual = 'paso_7_prediccion'
                 db.session.commit()
-                enviar_mensaje(msg_from, f"¡Excelente registro para el criadero {user.nombre_criadero}! 🎉")
-                enviar_mensaje(msg_from, "🏆 *Predicción de competencia:* ¿Quién crees que ganará la categoría en curso?")
+                enviar_mensaje(msg_from, f"Criadero {user.nombre_criadero} registrado. 🎉\n\n6️⃣ *Predicción:* ¿Quién ganará la competencia en curso?")
 
-            # PASO 7: Predicción de Competencia
+            # 7. PREDICCIÓN (Paso final para todos)
             elif user.paso_actual == 'paso_7_prediccion':
-                # Aquí se guardaría la predicción si tuviéramos la columna, por ahora damos feedback
-                enviar_mensaje(msg_from, f"¡Predicción anotada! 🏇 Suerte con tu gallo. Escribe *MENU* para otras opciones.")
-                user.paso_actual = 'menu_principal'
+                user.prediccion = msg_input
+                user.paso_actual = 'finalizado'
                 db.session.commit()
+                enviar_mensaje(msg_from, "🏆 ¡Predicción guardada! Gracias por registrarte en la Feria Equina.\n\nEscribe *MENU* para ver opciones adicionales.")
+
+            # REINICIO O MENÚ
+            elif msg_id in ["menu", "hola"]:
+                enviar_mensaje(msg_from, "Ya estás registrado. 🐴\n\nPróximamente verás aquí los resultados de la competencia.")
 
         return jsonify({"status": "success"}), 200
     except Exception as e:
-        print(f"Error: {e}")
         return jsonify({"status": "error"}), 500
 
 @app.route('/')
-def home(): return "Bot Feria Equina Operativo 🐴", 200
+def home(): return "Bot Operativo 🐴", 200
 
 if __name__ == "__main__":
     app.run(port=10000)
