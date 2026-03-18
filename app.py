@@ -1,115 +1,105 @@
 import os
 import hmac
 import hashlib
-import json
+import requests
 from flask import Flask, request, jsonify
 from flask_sqlalchemy import SQLAlchemy
-from datetime import datetime
 
 app = Flask(__name__)
 
-# --- CONFIGURACIÓN DE BASE DE DATOS ---
-# Corrección automática de prefijo para Render (postgres:// -> postgresql://)
+# --- 1. CONFIGURACIÓN DE BASE DE DATOS ---
 uri = os.getenv("DATABASE_URL", "sqlite:///feria_local.db")
 if uri.startswith("postgres://"):
     uri = uri.replace("postgres://", "postgresql://", 1)
 
 app.config['SQLALCHEMY_DATABASE_URI'] = uri
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-
 db = SQLAlchemy(app)
 
-# --- MODELO DE DATOS ---
+# --- 2. MODELO DE DATOS ---
 class Usuario(db.Model):
     __tablename__ = 'usuario'
     id = db.Column(db.Integer, primary_key=True)
     telefono = db.Column(db.String(20), unique=True, nullable=False)
-    nombre = db.Column(db.String(100))
-    cedula = db.Column(db.String(20))
     paso_actual = db.Column(db.String(50), default='inicio')
-    puntos = db.Column(db.Integer, default=0)
-    tipo_usuario = db.Column(db.String(20), default='visitante')
-    # Campos para respuestas (p1-p5)
-    p1 = db.Column(db.String(255))
-    p2 = db.Column(db.String(255))
-    p3 = db.Column(db.String(255))
-    p4 = db.Column(db.String(255))
-    p5 = db.Column(db.String(255))
 
-# --- INICIALIZACIÓN DE DB (Crucial para Render) ---
+# --- 3. INICIALIZACIÓN (Tablas) ---
 with app.app_context():
     db.create_all()
-    print("✅ Base de datos verificada y tablas creadas.")
+    print("✅ Base de datos verificada.")
 
-# --- VARIABLES DE ENTORNO (META) ---
-# Usa exactamente estos nombres en Render -> Environment
+# --- 4. VARIABLES DE ENTORNO ---
+# Asegúrate de que estos nombres coincidan con Render -> Environment
 APP_SECRET = os.getenv('APP_SECRET')
 ACCESS_TOKEN = os.getenv('ACCESS_TOKEN')
 VERIFY_TOKEN = os.getenv('VERIFY_TOKEN', 'feria_equina_2026')
+PHONE_ID = os.getenv('PHONE_ID')
 
-# --- SEGURIDAD: VERIFICACIÓN DE FIRMA HMAC ---
-def verificar_firma(data, signature):
-    if not APP_SECRET:
-        return True # Solo para desarrollo inicial, en prod debe ser estricto
-    expected_sig = hmac.new(
-        APP_SECRET.encode('utf-8'),
-        data,
-        hashlib.sha256
-    ).hexdigest()
-    return hmac.compare_digest(f'sha256={expected_sig}', signature)
+# --- 5. FUNCIÓN PARA ENVIAR WHATSAPP (CON DEBUG) ---
+def enviar_mensaje(telefono, texto):
+    print(f"🔎 DEBUG: Intentando enviar a {telefono}")
+    print(f"🔎 DEBUG: Usando PHONE_ID: {PHONE_ID}")
+    
+    url = f"https://graph.facebook.com/v18.0/{PHONE_ID}/messages"
+    headers = {
+        "Authorization": f"Bearer {ACCESS_TOKEN}",
+        "Content-Type": "application/json"
+    }
+    data = {
+        "messaging_product": "whatsapp",
+        "to": telefono,
+        "type": "text",
+        "text": {"body": texto}
+    }
+    
+    try:
+        response = requests.post(url, json=data, headers=headers)
+        print(f"📡 RESPUESTA DE META: {response.status_code} - {response.text}")
+        return response.status_code
+    except Exception as e:
+        print(f"❌ Error de red al enviar: {e}")
+        return 500
 
-# --- WEBHOOK: VALIDACIÓN (GET) ---
+# --- 6. WEBHOOKS ---
 @app.route('/webhook', methods=['GET'])
-def verificar_webhook():
-    mode = request.args.get('hub.mode')
-    token = request.args.get('hub.verify_token')
-    challenge = request.args.get('hub.challenge')
+def verificar():
+    if request.args.get('hub.verify_token') == VERIFY_TOKEN:
+        return request.args.get('hub.challenge'), 200
+    return "Error de verificación", 403
 
-    if mode == 'subscribe' and token == VERIFY_TOKEN:
-        return challenge, 200
-    return "Token de verificación inválido", 403
-
-# --- WEBHOOK: RECEPCIÓN DE MENSAJES (POST) ---
 @app.route('/webhook', methods=['POST'])
-def recibir_mensajes():
-    data = request.data
-    signature = request.headers.get('X-Hub-Signature-256')
-
-    # Validar que el mensaje viene de Meta
-    if not verificar_firma(data, signature):
-        app.logger.warning("❌ Firma HMAC inválida detectada.")
-        return jsonify({"status": "error", "message": "Firma inválida"}), 403
-
+def webhook():
     body = request.get_json()
-
-    # Extraer el mensaje de la estructura de WhatsApp
     try:
         if 'messages' in body['entry'][0]['changes'][0]['value']:
             message = body['entry'][0]['changes'][0]['value']['messages'][0]
             msg_from = message['from']
             msg_body = message.get('text', {}).get('body', '').strip().lower()
 
-            # --- LÓGICA DEL BOT ---
+            print(f"📩 MENSAJE RECIBIDO de {msg_from}: {msg_body}")
+
             user = Usuario.query.filter_by(telefono=msg_from).first()
-            
             if not user:
-                user = Usuario(telefono=msg_from, paso_actual='inicio')
+                user = Usuario(telefono=msg_from)
                 db.session.add(user)
                 db.session.commit()
 
-            # Respuesta simple de prueba (Aquí puedes expandir tu menú)
-            print(f"📩 Mensaje recibido de {msg_from}: {msg_body}")
-            
-            # TODO: Aquí va la lógica de tus preguntas y respuestas
+            # Lógica de respuesta
+            if msg_body in ["hola", "menu", "inicio"]:
+                respuesta = "¡Bienvenido al Bot de la Feria Equina! 🐴\n\n1. Trivia\n2. Info\nEscribe un número."
+            else:
+                respuesta = "Escribe 'MENU' para ver las opciones."
+
+            enviar_mensaje(msg_from, respuesta)
             
         return jsonify({"status": "success"}), 200
     except Exception as e:
-        app.logger.error(f"❌ Error procesando webhook: {e}")
+        print(f"❌ ERROR WEBHOOK: {e}")
         return jsonify({"status": "error"}), 500
 
 @app.route('/')
-def index():
-    return "Bot Equino Online 🐴", 200
+def home():
+    return "Bot Online", 200
 
 if __name__ == "__main__":
     app.run(port=10000)
