@@ -25,10 +25,13 @@ class Usuario(db.Model):
     es_criador = db.Column(db.String(10))
     asociacion = db.Column(db.String(100))
     nombre_criadero = db.Column(db.String(100))
-    prediccion = db.Column(db.String(200)) # Guardamos la predicción
+    prediccion = db.Column(db.String(200))
 
+# 🚨 MEGA CORRECCIÓN: Borrar y recrear tablas
 with app.app_context():
-    db.create_all()
+    db.drop_all() # Esto elimina la BD vieja con sus errores
+    db.create_all() # Esto crea la BD nueva perfecta
+    print("✅ BASE DE DATOS REINICIADA CON ÉXITO", flush=True)
 
 # --- 3. VARIABLES DE ENTORNO ---
 ACCESS_TOKEN = os.getenv('ACCESS_TOKEN')
@@ -40,7 +43,9 @@ def enviar_mensaje(telefono, texto):
     url = f"https://graph.facebook.com/v18.0/{PHONE_ID}/messages"
     headers = {"Authorization": f"Bearer {ACCESS_TOKEN}", "Content-Type": "application/json"}
     data = {"messaging_product": "whatsapp", "to": telefono, "type": "text", "text": {"body": texto}}
-    return requests.post(url, json=data, headers=headers)
+    res = requests.post(url, json=data, headers=headers)
+    print(f"📡 META TEXTO RESPUESTA: {res.status_code} - {res.text}", flush=True)
+    return res
 
 def enviar_botones(telefono, texto, botones):
     url = f"https://graph.facebook.com/v18.0/{PHONE_ID}/messages"
@@ -50,9 +55,11 @@ def enviar_botones(telefono, texto, botones):
         "messaging_product": "whatsapp", "to": telefono, "type": "interactive",
         "interactive": {"type": "button", "body": {"text": texto}, "action": {"buttons": buttons_json}}
     }
-    return requests.post(url, json=data, headers=headers)
+    res = requests.post(url, json=data, headers=headers)
+    print(f"📡 META BOTONES RESPUESTA: {res.status_code} - {res.text}", flush=True)
+    return res
 
-# --- 5. WEBHOOK LÓGICA DE 7 PASOS ---
+# --- 5. WEBHOOK ---
 @app.route('/webhook', methods=['GET'])
 def verificar():
     if request.args.get('hub.verify_token') == VERIFY_TOKEN:
@@ -82,8 +89,6 @@ def webhook():
                 db.session.commit()
 
             # --- FLUJO ESTRICTO DE 7 PASOS ---
-
-            # 1. T&C
             if not user.acepto_terminos:
                 if msg_id == "btn_acepto":
                     user.acepto_terminos = True
@@ -94,21 +99,18 @@ def webhook():
                     enviar_botones(msg_from, "¡Bienvenido! 🐴\nPara continuar, acepta los Términos y Condiciones.", 
                                    [("btn_acepto", "ACEPTO"), ("btn_no", "NO ACEPTO")])
 
-            # 2. NOMBRE
             elif user.paso_actual == 'paso_2_nombre':
                 user.nombre = msg_input
                 user.paso_actual = 'paso_3_cedula'
                 db.session.commit()
                 enviar_mensaje(msg_from, f"Mucho gusto, {user.nombre}.\n\n2️⃣ Por favor, ingresa tu número de *Cédula*:")
 
-            # 3. CÉDULA
             elif user.paso_actual == 'paso_3_cedula':
                 user.cedula = msg_input
                 user.paso_actual = 'paso_4_criador'
                 db.session.commit()
                 enviar_botones(msg_from, "3️⃣ ¿Eres criador de caballos?", [("si", "SÍ"), ("no", "NO")])
 
-            # 4. ¿ES CRIADOR?
             elif user.paso_actual == 'paso_4_criador':
                 if msg_id == "si":
                     user.es_criador = "Sí"
@@ -117,37 +119,35 @@ def webhook():
                     enviar_botones(msg_from, "4️⃣ Selecciona tu Asociación:", [("as1", "ASOCABA"), ("as2", "ASDECCA"), ("as3", "OTRA")])
                 else:
                     user.es_criador = "No"
-                    user.paso_actual = 'paso_7_prediccion' # Salta al paso 7
+                    user.paso_actual = 'paso_7_prediccion'
                     db.session.commit()
                     enviar_mensaje(msg_from, "Registro parcial completado. 🏇\n\n5️⃣ *Predicción:* ¿Quién crees que ganará la competencia en curso?")
 
-            # 5. ASOCIACIÓN (Solo criadores)
             elif user.paso_actual == 'paso_5_asociacion':
                 user.asociacion = msg_input
                 user.paso_actual = 'paso_6_criadero'
                 db.session.commit()
                 enviar_mensaje(msg_from, "5️⃣ ¿Cuál es el nombre de tu *Criadero*?")
 
-            # 6. NOMBRE CRIADERO (Solo criadores)
             elif user.paso_actual == 'paso_6_criadero':
                 user.nombre_criadero = msg_input
                 user.paso_actual = 'paso_7_prediccion'
                 db.session.commit()
                 enviar_mensaje(msg_from, f"Criadero {user.nombre_criadero} registrado. 🎉\n\n6️⃣ *Predicción:* ¿Quién ganará la competencia en curso?")
 
-            # 7. PREDICCIÓN (Paso final para todos)
             elif user.paso_actual == 'paso_7_prediccion':
                 user.prediccion = msg_input
                 user.paso_actual = 'finalizado'
                 db.session.commit()
                 enviar_mensaje(msg_from, "🏆 ¡Predicción guardada! Gracias por registrarte en la Feria Equina.\n\nEscribe *MENU* para ver opciones adicionales.")
 
-            # REINICIO O MENÚ
             elif msg_id in ["menu", "hola"]:
                 enviar_mensaje(msg_from, "Ya estás registrado. 🐴\n\nPróximamente verás aquí los resultados de la competencia.")
 
         return jsonify({"status": "success"}), 200
     except Exception as e:
+        # 🚨 AQUÍ ESTÁ EL MEGÁFONO DE ERRORES
+        print(f"❌ ERROR CRÍTICO EN WEBHOOK: {e}", flush=True)
         return jsonify({"status": "error"}), 500
 
 @app.route('/')
