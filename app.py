@@ -42,8 +42,22 @@ class Usuario(db.Model):
     puntos_totales = db.Column(db.Integer, default=0)
     trivia_correctas = db.Column(db.Integer, default=0)
 
+# 🚨 AUTO-MIGRACIÓN INTELIGENTE (Soluciona el error de Render)
 with app.app_context():
+    try:
+        # Intentamos leer la BD. Si faltan columnas, esto lanzará un error.
+        EstadoGlobal.query.first()
+        Usuario.query.first()
+    except Exception:
+        # Si da error, limpiamos la transacción, borramos la BD vieja y preparamos el terreno
+        db.session.rollback()
+        db.drop_all()
+        print("🔄 Detectada BD antigua. Reconstruyendo estructura...", flush=True)
+
+    # Creamos las tablas con la estructura nueva y perfecta
     db.create_all()
+    
+    # Nos aseguramos de que exista el estado global
     if not EstadoGlobal.query.first():
         db.session.add(EstadoGlobal())
         db.session.commit()
