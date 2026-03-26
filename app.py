@@ -1,37 +1,18 @@
 from flask import Flask
-
-from config import DATABASE_URL
-from models import EstadoGlobal, Usuario, db
+from models import db
 from routes.webhook import webhook_bp
+from config import Config
 
-app = Flask(__name__)
-app.config["SQLALCHEMY_DATABASE_URI"] = DATABASE_URL
-app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+def create_app():
+    app = Flask(__name__)
+    app.config.from_object(Config)
+    db.init_app(app)
+    app.register_blueprint(webhook_bp)
+    with app.app_context():
+        db.create_all()
+    return app
 
-db.init_app(app)
-app.register_blueprint(webhook_bp)
-
-
-@app.route("/")
-def home():
-    return "Motor Equino Live", 200
-
-
-with app.app_context():
-    try:
-        EstadoGlobal.query.first()
-        Usuario.query.first()
-    except Exception:
-        db.session.rollback()
-        db.drop_all()
-        print("Detectada BD antigua. Reconstruyendo estructura...", flush=True)
-
-    db.create_all()
-
-    if not EstadoGlobal.query.first():
-        db.session.add(EstadoGlobal())
-        db.session.commit()
-    print("BASE DE DATOS INICIALIZADA", flush=True)
+app = create_app()
 
 if __name__ == "__main__":
-    app.run(port=10000)
+    app.run(host="0.0.0.0", port=10000)
