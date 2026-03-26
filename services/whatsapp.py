@@ -1,5 +1,4 @@
 import requests
-import json
 from config import Config
 
 def enviar_mensaje(to_phone, text_body):
@@ -27,22 +26,25 @@ def enviar_mensaje(to_phone, text_body):
 def enviar_botones(to_phone, text_body, buttons):
     """
     Envía botones de respuesta rápida.
-    buttons: lista de strings con los textos de los botones.
+
+    buttons: lista de tuplas (id, titulo).
+        id     – identificador que llega de vuelta en button_reply.id
+        titulo – texto visible en el botón (máx. 20 caracteres, límite de Meta)
     """
     url = f"https://graph.facebook.com/v21.0/{Config.PHONE_NUMBER_ID}/messages"
     headers = {
         "Authorization": f"Bearer {Config.ACCESS_TOKEN}",
         "Content-Type": "application/json"
     }
-    
+
     # Construcción de botones para la API de Meta
     button_objs = []
-    for i, btn_text in enumerate(buttons):
+    for btn_id, btn_title in buttons[:3]:   # Meta permite máximo 3 botones
         button_objs.append({
             "type": "reply",
             "reply": {
-                "id": f"btn_{i}",
-                "title": btn_text[:20] # Límite de Meta: 20 caracteres
+                "id": str(btn_id),
+                "title": str(btn_title)[:20]
             }
         })
 
@@ -64,3 +66,16 @@ def enviar_botones(to_phone, text_body, buttons):
     except Exception as e:
         print(f"Error enviando botones: {e}")
         return None
+
+
+def enviar_menu_principal(to_phone: str) -> None:
+    """Envía el menú principal de la Feria Equina con las 3 opciones de acción."""
+    enviar_botones(
+        to_phone,
+        "🐴 *Menú Principal*\n¿Qué deseas hacer?",
+        [
+            ("btn_ranking",    "Conoce el ranking"),
+            ("btn_trivia",     "Mide tu conocimiento"),
+            ("btn_prediccion", "¿Quién ganará?"),
+        ],
+    )

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from models import Usuario, db
-from services.whatsapp import enviar_botones, enviar_mensaje
+from services.whatsapp import enviar_botones, enviar_menu_principal, enviar_mensaje
 
 
 def handle_triv_flow(
@@ -52,19 +52,21 @@ def handle_triv_flow(
                 ganador = True
                 puntos_extra = 20
 
-            user.paso_actual = "reg_esperando"
+            user.paso_actual = "menu_principal"
             if ganador:
                 user.puntos_totales += puntos_extra
+                db.session.commit()
                 enviar_mensaje(
                     msg_from,
                     f"🎉 ¡EXCELENTE!\nAcertaste {user.trivia_correctas}/3 preguntas.\nComo eres *{user.rol.upper()}*, ganaste *+{puntos_extra} pts*.\n\nTotal acumulado: {user.puntos_totales} pts.",
                 )
             else:
+                db.session.commit()
                 enviar_mensaje(
                     msg_from,
                     f"Lo siento, acertaste {user.trivia_correctas}/3.\nLa regla para tu nivel ({user.rol.upper()}) requiere mayor precisión. No sumas puntos extra esta vez.",
                 )
-            db.session.commit()
+            enviar_menu_principal(msg_from)
             return True
 
         return False

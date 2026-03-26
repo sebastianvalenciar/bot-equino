@@ -15,6 +15,7 @@ def verify_webhook():
 
 @webhook_bp.route('/webhook', methods=['POST'])
 def webhook():
-    data = request.get_json()
-    handle_message(data)
-    return jsonify({"status": "success"}), 200
+    data = request.get_json(silent=True) or {}
+    result = handle_message(data)
+    # Siempre 200 OK para Meta (evita reintentos; el cuerpo refleja recepción/estado interno).
+    return jsonify(result), 200

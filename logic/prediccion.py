@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from models import EstadoGlobal, Usuario, db
-from services.whatsapp import enviar_mensaje
+from services.whatsapp import enviar_menu_principal, enviar_mensaje
 
 
 def handle_pred_flow(
@@ -21,7 +21,7 @@ def handle_pred_flow(
             db.session.commit()
 
         if not estado.apuestas_abiertas:
-            enviar_mensaje(msg_from, "Las apuestas para esta categoría ya fueron cerradas. 🔒")
+            enviar_mensaje(msg_from, "Las predicciones para esta categoría ya fueron cerradas. 🔒")
             return True
 
         nums = [numero.strip() for numero in msg_input.split(",")]
@@ -36,9 +36,10 @@ def handle_pred_flow(
             return True
 
         user.prediccion_actual = msg_input
-        user.paso_actual = "reg_esperando"
+        user.paso_actual = "menu_principal"
         db.session.commit()
-        enviar_mensaje(msg_from, "✅ ¡Pronóstico recibido y asegurado! Mucha suerte.")
+        enviar_mensaje(msg_from, "✅ ¡Predicción recibida y asegurada! Mucha suerte. 🤞")
+        enviar_menu_principal(msg_from)
         return True
     except Exception:
         db.session.rollback()

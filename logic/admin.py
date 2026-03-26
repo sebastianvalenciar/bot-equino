@@ -22,7 +22,7 @@ def handle_admin_command(msg_from, msg_input, msg_id, user_step) -> bool:
         if "admin cerrar" in comando:
             estado_global.apuestas_abiertas = False
             db.session.commit()
-            enviar_mensaje(msg_from, "🚫 Apuestas CERRADAS para la categoría actual.")
+            enviar_mensaje(msg_from, "🚫 Predicciones CERRADAS para la categoría actual.")
             return True
 
         if "admin abrir" in comando:
@@ -31,7 +31,7 @@ def handle_admin_command(msg_from, msg_input, msg_id, user_step) -> bool:
             estado_global.apuestas_abiertas = True
             estado_global.tipo_competencia = tipo
             db.session.commit()
-            enviar_mensaje(msg_from, f"🚀 Apuestas ABIERTAS ({tipo}).")
+            enviar_mensaje(msg_from, f"🚀 Predicciones ABIERTAS ({tipo}).")
             return True
 
         if "admin veredicto" in comando:
