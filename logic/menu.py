@@ -1,14 +1,7 @@
 from __future__ import annotations
 
-from models import EstadoGlobal, Usuario, db
-from services.whatsapp import enviar_botones, enviar_menu_principal, enviar_mensaje
-
-_TRIVIA_Q1_TEXTO = (
-    "🧠 *¡TRIVIA DE EXPERTOS!*\n\n"
-    "Pregunta 1: ¿Cuál es el andar característico que posee 4 tiempos isócronos?"
-)
-
-_MEDALLAS = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"]
+from models import CaballoPrediccion, CategoriaPrediccion, PreguntaTrivia, Usuario, db
+from services.whatsapp import enviar_menu_principal, enviar_mensaje
 
 
 def handle_menu_flow(
@@ -70,27 +63,21 @@ def _despachar_opcion_menu(msg_from: str, msg_id: str, user: Usuario) -> bool:
 
 
 def _mostrar_ranking(msg_from: str, user: Usuario) -> bool:
-    """Consulta el top 5 por puntos totales y lo envía como texto."""
-    top = (
-        Usuario.query
-        .filter(Usuario.puntos_totales > 0)
-        .order_by(Usuario.puntos_totales.desc())
-        .limit(5)
-        .all()
-    )
+    """Consulta el top 5 usando total_score (PuntosHistorico) y lo envía como texto."""
+    from logic.ranking import obtener_top  # noqa: PLC0415
 
-    if not top:
+    entradas = obtener_top(limite=5)
+
+    if not entradas:
         texto = "🏆 *Ranking*\n\nAún no hay puntos registrados. ¡Sé el primero!"
     else:
         lineas = ["🏆 *Ranking — Top 5*\n"]
-        for i, u in enumerate(top):
-            nombre = u.nombre or u.telefono
-            lineas.append(f"{_MEDALLAS[i]} {nombre} — {u.puntos_totales} pts")
+        for e in entradas:
+            lineas.append(f"{e.medalla} {e.nombre} — {e.puntos} pts")
         texto = "\n".join(lineas)
 
     enviar_mensaje(msg_from, texto)
 
-    # Regresa al menú principal tras ver el ranking.
     user.paso_actual = "menu_principal"
     db.session.commit()
     enviar_menu_principal(msg_from)
@@ -98,47 +85,82 @@ def _mostrar_ranking(msg_from: str, user: Usuario) -> bool:
 
 
 def _iniciar_trivia(msg_from: str, user: Usuario) -> bool:
-    """Inicia la trivia: resetea el contador y envía la pregunta 1."""
-    user.paso_actual = "triv_q1"
-    user.trivia_correctas = 0
-    db.session.commit()
-    enviar_botones(
-        msg_from,
-        _TRIVIA_Q1_TEXTO,
-        [
-            ("t1_fino",   "Paso Fino"),
-            ("t1_trocha", "Trocha"),
-            ("t1_trote",  "Trote"),
-        ],
+    """
+    Consulta preguntas activas en DB, resetea los contadores del usuario
+    y envía la primera pregunta con enviar_primera_pregunta (logic.trivia).
+    Importación diferida para evitar dependencias circulares.
+    """
+    from logic.trivia import enviar_primera_pregunta  # noqa: PLC0415
+
+    preguntas: list[PreguntaTrivia] = (
+        PreguntaTrivia.query
+        .filter_by(activa=True)
+        .order_by(PreguntaTrivia.id)
+        .all()
     )
-    return True
 
-
-def _iniciar_prediccion(msg_from: str, user: Usuario) -> bool:
-    """Verifica si las predicciones están abiertas y pasa a pred_recibiendo."""
-    estado = EstadoGlobal.query.first()
-
-    if estado is None or not estado.apuestas_abiertas:
+    if not preguntas:
         enviar_mensaje(
             msg_from,
-            "🔒 Las predicciones están cerradas en este momento.\n"
-            "El administrador las abrirá cuando comience la siguiente categoría.",
+            "⚠️ No hay preguntas de trivia disponibles en este momento.\n"
+            "El administrador las cargará pronto.",
         )
         user.paso_actual = "menu_principal"
         db.session.commit()
         enviar_menu_principal(msg_from)
         return True
 
-    largo_req = 5 if estado.tipo_competencia == "regular" else 7
-    ejemplo = "14, 5, 22, 8, 1" if largo_req == 5 else "14, 5, 22, 8, 1, 9, 11"
-
-    user.paso_actual = "pred_recibiendo"
+    user.paso_actual = "triv_respondiendo"
+    user.trivia_index = 0
+    user.trivia_score = 0
+    user.trivia_correctas = 0
     db.session.commit()
-    enviar_mensaje(
-        msg_from,
-        f"🏆 *Categoría activa: {estado.categoria_activa}*\n\n"
-        f"Envía tu predicción con exactamente *{largo_req} números* de paleta "
-        f"separados por comas.\n"
-        f"👉 Ejemplo: {ejemplo}",
+
+    enviar_primera_pregunta(msg_from, preguntas)
+    return True
+
+
+def _iniciar_prediccion(msg_from: str, user: Usuario) -> bool:
+    """
+    Consulta la categoría activa y sus caballos.
+    Si todo está disponible, fija el estado en pred_seleccionando y envía
+    la lista de caballos (botones ≤3, lista interactiva >3).
+    Importación diferida para evitar dependencias circulares.
+    """
+    from logic.prediccion import enviar_caballos_categoria  # noqa: PLC0415
+
+    categoria: CategoriaPrediccion | None = (
+        CategoriaPrediccion.query.filter_by(activa=True).first()
     )
+
+    if categoria is None:
+        enviar_mensaje(
+            msg_from,
+            "🔒 No hay ninguna categoría activa en este momento.\n"
+            "El administrador la abrirá cuando comience la siguiente prueba.",
+        )
+        user.paso_actual = "menu_principal"
+        db.session.commit()
+        enviar_menu_principal(msg_from)
+        return True
+
+    caballos: list[CaballoPrediccion] = (
+        CaballoPrediccion.query.filter_by(categoria_id=categoria.id).all()
+    )
+
+    if not caballos:
+        enviar_mensaje(
+            msg_from,
+            f"⚠️ La categoría *{categoria.nombre_categoria}* aún no tiene\n"
+            "caballos registrados. Intenta más tarde.",
+        )
+        user.paso_actual = "menu_principal"
+        db.session.commit()
+        enviar_menu_principal(msg_from)
+        return True
+
+    user.paso_actual = "pred_seleccionando"
+    db.session.commit()
+
+    enviar_caballos_categoria(msg_from, categoria, caballos)
     return True

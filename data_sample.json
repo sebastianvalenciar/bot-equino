@@ -1,0 +1,105 @@
+{
+  "_instrucciones": {
+    "uso": "python seed.py trivia data_sample.json  |  python seed.py predicciones data_sample.json  |  python seed.py todo data_sample.json",
+    "notas": [
+      "Cada ejecución de seed_trivia desactiva las preguntas anteriores e inserta las nuevas.",
+      "Cada ejecución de seed_predicciones desactiva las categorías anteriores e inserta las nuevas.",
+      "Las predicciones ya realizadas por usuarios NO se borran; siguen referenciando la categoría histórica.",
+      "El campo 'activa' es opcional (default: true en trivia, false en predicciones).",
+      "Las claves de 'opciones' en trivia deben coincidir exactamente con 'respuesta_correcta'.",
+      "Solo puede haber UNA categoría activa a la vez. Si marcas varias como 'activa': true, el comando 'admin activar categoria <id>' corrige eso.",
+      "Máximo 3 caballos por categoría para mostrar botones; más de 3 activa la lista interactiva automáticamente."
+    ]
+  },
+
+  "trivia": [
+    {
+      "evento_id": "feria_2025",
+      "pregunta": "¿Cuál es el andar del caballo colombiano que posee 4 tiempos isócronos y 2 bípedos laterales?",
+      "opciones": {
+        "a": "Paso Fino",
+        "b": "Trocha",
+        "c": "Trote"
+      },
+      "respuesta_correcta": "a",
+      "activa": true
+    },
+    {
+      "evento_id": "feria_2025",
+      "pregunta": "¿De qué color es la cinta otorgada al Primer Puesto en una feria equina colombiana?",
+      "opciones": {
+        "a": "Roja",
+        "b": "Azul",
+        "c": "Verde"
+      },
+      "respuesta_correcta": "b",
+      "activa": true
+    },
+    {
+      "evento_id": "feria_2025",
+      "pregunta": "¿Qué andar equino se ejecuta en dos tiempos por diagonales?",
+      "opciones": {
+        "a": "Trocha",
+        "b": "Trote",
+        "c": "Paso Fino"
+      },
+      "respuesta_correcta": "a",
+      "activa": true
+    },
+    {
+      "evento_id": "feria_2025",
+      "pregunta": "¿Cuántos jurados conforman el panel de calificación en una prueba oficial de Fedequinas?",
+      "opciones": {
+        "a": "3",
+        "b": "5",
+        "c": "7"
+      },
+      "respuesta_correcta": "b",
+      "activa": true
+    },
+    {
+      "evento_id": "feria_2025",
+      "pregunta": "¿Cuál de estas razas es oriunda de Colombia?",
+      "opciones": {
+        "a": "Paso Fino Colombiano",
+        "b": "Appaloosa",
+        "c": "Pura Sangre"
+      },
+      "respuesta_correcta": "a",
+      "activa": false
+    }
+  ],
+
+  "predicciones": [
+    {
+      "nombre_categoria": "Paso Fino Colombiano — Clase A",
+      "activa": true,
+      "caballos": [
+        "El Rey del Valle",
+        "Ventarrón de Oro",
+        "La Perla Negra",
+        "Camino Real",
+        "Sultán del Norte"
+      ]
+    },
+    {
+      "nombre_categoria": "Trocha y Galope — Categoría Abierta",
+      "activa": false,
+      "caballos": [
+        "Relámpago",
+        "Corazón Libre",
+        "Hijo del Viento"
+      ]
+    },
+    {
+      "nombre_categoria": "Caballo de Silla — Junior",
+      "activa": false,
+      "caballos": [
+        "Estrella de Plata",
+        "El Aventurero",
+        "Brío del Río",
+        "Noche Oscura"
+      ]
+    }
+  ]
+}

@@ -4,7 +4,7 @@ import random
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-URL = "http://127.0.0.1:5000/webhook"
+URL = "URL = "http://127.0.0.1:10000/webhook"
 NUM_USUARIOS = 100
 TIEMPO_TOTAL = 20 # Segundos en los que se repartirán las ráfagas
 
