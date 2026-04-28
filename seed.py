@@ -114,7 +114,7 @@ def seed_predicciones(json_file: str) -> None:
     Comportamiento:
       · Desactiva TODAS las categorías existentes (conserva PrediccionUsuario).
       · Crea las nuevas categorías y sus caballos asociados.
-      · La primera categoría con "activa": true queda lista para recibir predicciones.
+      · Las categorías con "activa": true quedan en estado ABIERTA y listas para predicciones.
 
     Campos requeridos por categoría:
         nombre_categoria, caballos (lista de strings)
@@ -150,9 +150,12 @@ def seed_predicciones(json_file: str) -> None:
                     db.session.rollback()
                     sys.exit(1)
 
+                _activa = bool(cat_data.get("activa", False))
                 cat = CategoriaPrediccion(
                     nombre_categoria = str(cat_data["nombre_categoria"]),
-                    activa           = bool(cat_data.get("activa", False)),
+                    activa           = _activa,
+                    # Coherente con logic/prediccion (sólo acepta estado ABIERTA).
+                    estado           = "ABIERTA" if _activa else "PREPARADA",
                 )
                 db.session.add(cat)
                 db.session.flush()   # Obtiene cat.id sin cerrar la transacción

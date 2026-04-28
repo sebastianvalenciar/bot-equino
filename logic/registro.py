@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+from typing import Any
+
 from config import Config
-from models import Usuario, db
-from services.whatsapp import enviar_botones, enviar_menu_principal, enviar_mensaje
+from models import Asociacion, Usuario
+from services.whatsapp import (
+    enviar_botones,
+    enviar_menu_principal,
+    enviar_mensaje,
+    enviar_payload_whatsapp,
+    procesar_busqueda_asociacion,
+)
 
 
 # Listado oficial de las 23 asociaciones afiliadas a Fedequinas.
@@ -33,21 +41,11 @@ ASOCIACIONES: list[str] = [
     "RIENDAS",
 ]
 
-_MIN_CHARS_BUSQUEDA = 3
-
-
-def _commit_or_rollback() -> None:
-    """
-    Commit inmediato, rollback si falla.
-    """
-    try:
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
+_MIN_CHARS_BUSQUEDA_ASOC = 3
 
 
 def handle_reg_flow(
+    session: Any,
     msg_from: str,
     msg_input: str,
     msg_id: str,
@@ -55,153 +53,149 @@ def handle_reg_flow(
 ) -> bool:
     """
     Gestiona el flujo de inscripción y estado de espera del usuario.
+
+    La persistencia la confirma ``handle_message`` (un único commit al final).
     """
-    try:
-        # Terminos y condiciones: independiente del paso_actual.
-        if not user.acepto_terminos:
-            if msg_id == "btn_acepto":
-                user.acepto_terminos = True
-                user.paso_actual = "reg_nombre"
-                _commit_or_rollback()
-                enviar_mensaje(msg_from, "✅ ¡Aceptado!\n\n1️⃣ ¿Cuál es tu *Nombre Completo*?")
-            else:
-                enviar_botones(
-                    msg_from,
-                    "¡Bienvenido a la Feria! 🐴\nPor favor, acepta los Términos y Condiciones:",
-                    [("btn_acepto", "ACEPTO"), ("btn_no", "NO ACEPTO")],
-                )
-            return True
+    # Terminos y condiciones: independiente del paso_actual.
+    if not user.acepto_terminos:
+        if msg_id == "btn_acepto":
+            user.acepto_terminos = True
+            user.paso_actual = "reg_nombre"
+            enviar_mensaje(msg_from, "✅ ¡Aceptado!\n\n1️⃣ ¿Cuál es tu *Nombre Completo*?")
+        else:
+            enviar_botones(
+                msg_from,
+                "¡Bienvenido a la Feria! 🐴\nPor favor, acepta los Términos y Condiciones:",
+                [("btn_acepto", "ACEPTO"), ("btn_no", "NO ACEPTO")],
+            )
+        return True
 
-        # Registro: mapea por paso.
-        if user.paso_actual == "reg_nombre":
-            user.nombre = msg_input
-            user.paso_actual = "reg_cedula"
-            _commit_or_rollback()
-            enviar_mensaje(msg_from, f"Mucho gusto, {user.nombre}.\n\n2️⃣ Ingresa tu *Cédula*:")
-            return True
+    # Registro: mapea por paso.
+    if user.paso_actual == "reg_nombre":
+        user.nombre = msg_input
+        user.paso_actual = "reg_cedula"
+        enviar_mensaje(msg_from, f"Mucho gusto, {user.nombre}.\n\n2️⃣ Ingresa tu *Cédula*:")
+        return True
 
-        if user.paso_actual == "reg_cedula":
-            user.cedula = msg_input
-            user.paso_actual = "reg_criador"
-            _commit_or_rollback()
-            enviar_botones(msg_from, "3️⃣ ¿Eres criador?", [("btn_si", "SÍ"), ("btn_no", "NO")])
-            return True
+    if user.paso_actual == "reg_cedula":
+        user.cedula = msg_input
+        user.paso_actual = "reg_criador"
+        enviar_botones(msg_from, "3️⃣ ¿Eres criador?", [("btn_si", "SÍ"), ("btn_no", "NO")])
+        return True
 
-        if user.paso_actual == "reg_criador":
-            if msg_id == "btn_si":
-                user.es_criador = "Sí"
-                user.paso_actual = "reg_buscar_asoc"
-                _commit_or_rollback()
-                enviar_mensaje(msg_from, "4️⃣ Escribe las iniciales de tu Asociación (Ej: asd):")
-            else:
-                user.es_criador = "No"
-                user.paso_actual = "menu_principal"
-                _commit_or_rollback()
-                enviar_mensaje(
-                    msg_from,
-                    "✅ Registro listo como Aficionado. 🏇",
-                )
-                enviar_menu_principal(msg_from)
-            return True
-
-        if user.paso_actual == "reg_buscar_asoc":
-            return _buscar_asociacion(msg_from, msg_input, user)
-
-        if user.paso_actual == "reg_selec_asoc":
-            return _seleccionar_asociacion(msg_from, msg_id, user)
-
-        if user.paso_actual == "reg_criadero":
-            user.nombre_criadero = msg_input
+    if user.paso_actual == "reg_criador":
+        if msg_id == "btn_si":
+            user.es_criador = "Sí"
+            user.paso_actual = "reg_buscar_asoc"
+            enviar_mensaje(msg_from, "4️⃣ Escribe las iniciales de tu Asociación (Ej: asd):")
+        else:
+            user.es_criador = "No"
             user.paso_actual = "menu_principal"
-            _commit_or_rollback()
-            enviar_mensaje(msg_from, "✅ Registro oficial listo. 🎉")
-            enviar_menu_principal(msg_from)
-            return True
-
-        # Estado "idle": el usuario está registrado esperando el llamado.
-        if user.paso_actual == "reg_esperando" and msg_from != Config.ADMIN_NUMBER:
             enviar_mensaje(
                 msg_from,
-                "🐴 Estás en la gradería. Espera a que el anunciador abra una categoría o envíe una trivia.",
+                "✅ Registro listo como Aficionado. 🏇",
             )
-            return True
+            enviar_menu_principal(msg_from)
+        return True
 
-        return False
-    except Exception:
-        # Si algo falló, no rompemos el webhook; se revierte la transacción.
-        db.session.rollback()
-        raise
+    if user.paso_actual == "reg_buscar_asoc":
+        return _buscar_asociacion(session, msg_from, msg_input, user)
+
+    if user.paso_actual == "reg_selec_asoc":
+        return _seleccionar_asociacion(session, msg_from, msg_id, user)
+
+    if user.paso_actual == "reg_criadero":
+        user.nombre_criadero = msg_input
+        user.paso_actual = "menu_principal"
+        enviar_mensaje(msg_from, "✅ Registro oficial listo. 🎉")
+        enviar_menu_principal(msg_from)
+        return True
+
+    # Estado "idle": el usuario está registrado esperando el llamado.
+    if user.paso_actual == "reg_esperando" and msg_from != Config.ADMIN_NUMBER:
+        enviar_mensaje(
+            msg_from,
+            "🐴 Estás en la gradería. Espera a que el anunciador abra una categoría o envíe una trivia.",
+        )
+        return True
+
+    return False
 
 
 # ---------------------------------------------------------------------------
-# Helpers privados del flujo de búsqueda de asociación
+# Helpers privados del flujo de selección de asociación
 # ---------------------------------------------------------------------------
 
-def _buscar_asociacion(msg_from: str, msg_input: str, user: Usuario) -> bool:
+def _buscar_asociacion(
+    session: Any, msg_from: str, msg_input: str, user: Usuario
+) -> bool:
     """
-    Filtra ASOCIACIONES con la búsqueda del usuario.
-    Requiere mínimo 3 caracteres para iniciar el filtrado.
-    Muestra hasta 3 coincidencias como botones y avanza a 'reg_selec_asoc'.
+    Busca asociaciones por prefijo y deja que ``handle_message`` confirme la
+    transacción al final del procesamiento.
     """
     texto = msg_input.strip()
-
-    if len(texto) < _MIN_CHARS_BUSQUEDA:
+    if len(texto) < _MIN_CHARS_BUSQUEDA_ASOC:
         enviar_mensaje(
             msg_from,
-            f"Por favor escribe al menos {_MIN_CHARS_BUSQUEDA} letras para buscar tu asociación.\n"
-            "Ejemplo: escribe *occ* para encontrar Asoccidente.",
+            f"Por favor escribe al menos {_MIN_CHARS_BUSQUEDA_ASOC} letras "
+            "para buscar tu asociación.\n"
+            "Ejemplo: escribe *occ* para acercarte al nombre.",
         )
         return True
 
-    query = texto.upper()
-    coincidencias = [asoc for asoc in ASOCIACIONES if query in asoc]
-
-    if not coincidencias:
-        enviar_mensaje(
-            msg_from,
-            f"No encontré asociaciones con esas letras. "
-            f"Intenta de nuevo con otra parte del nombre "
-            f"(ej: 'occ' para Asdeoccidente).",
-        )
-        return True
-
-    # Cada botón usa el nombre de la asociación como ID y como título visible.
-    # El ID se recuperará luego como msg_id en reg_selec_asoc.
-    botones = [(asoc, asoc) for asoc in coincidencias[:3]]
-    user.paso_actual = "reg_selec_asoc"
-    _commit_or_rollback()
-    enviar_botones(
-        msg_from,
-        "🏛️ Selecciona tu asociación:",
-        botones,
+    prefijo = texto.upper()
+    rows = (
+        session.query(Asociacion)
+        .filter(Asociacion.nombre.ilike(f"{prefijo}%"))
+        .order_by(Asociacion.nombre.asc())
+        .all()
     )
+    asociaciones = [{"id": r.id, "nombre": r.nombre} for r in rows]
+    payload, nuevo_estado = procesar_busqueda_asociacion(msg_from, asociaciones)
+    enviar_payload_whatsapp(msg_from, payload)
+    user.paso_actual = nuevo_estado
     return True
 
 
-def _seleccionar_asociacion(msg_from: str, msg_id: str, user: Usuario) -> bool:
+def _seleccionar_asociacion(
+    session: Any, msg_from: str, msg_id: str, user: Usuario
+) -> bool:
     """
-    Guarda la asociación elegida (msg_id = nombre de la asociación, enviado como
-    button_reply.id) y avanza al paso de nombre de criadero.
+    Guarda la asociación elegida.
+    ``msg_id`` es el ``button_reply`` / ``list_reply.id``: PK numérica en ``asociacion``
+    (compat: nombre legado si no es entero).
     """
-    asociacion = msg_id.strip()
+    raw = msg_id.strip()
 
-    if not asociacion:
+    if not raw:
         enviar_mensaje(
             msg_from,
             "No pude identificar la asociación seleccionada. Por favor intenta de nuevo.",
         )
-        # Retrocede para que vuelva a buscar.
         user.paso_actual = "reg_buscar_asoc"
-        _commit_or_rollback()
         return True
 
-    user.asociacion = asociacion
+    asociacion_nombre: str | None = None
+    try:
+        aid = int(raw)
+    except ValueError:
+        asociacion_nombre = raw
+    else:
+        row = session.get(Asociacion, aid)
+        if row is None:
+            enviar_mensaje(
+                msg_from,
+                "No pude encontrar esa asociación. Busca de nuevo con el prefijo.",
+            )
+            user.paso_actual = "reg_buscar_asoc"
+            return True
+        asociacion_nombre = row.nombre
+
+    user.asociacion = asociacion_nombre
     user.paso_actual = "reg_criadero"
-    _commit_or_rollback()
     enviar_mensaje(
         msg_from,
-        f"✅ Asociación *{asociacion}* registrada.\n\n"
+        f"✅ Asociación *{asociacion_nombre}* registrada.\n\n"
         "5️⃣ ¿Cuál es el nombre de tu *Criadero*?",
     )
     return True
-

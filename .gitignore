@@ -1,4 +1,25 @@
+# Secretos y entorno local
 .env
+*.env
+
+# Python
 __pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Bases de datos locales
 *.db
+*.sqlite3
+
+# Binarios Windows
 *.exe
+
+# Entornos virtuales
+venv/
+venv_wsl/
+.venv/
+
+# Docker — nunca subir datos persistentes ni overrides con secretos
+postgres_data/
+docker-compose.override.yml

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from models import CaballoPrediccion, CategoriaPrediccion, PreguntaTrivia, Usuario, db
+from typing import Any
+
+from models import CaballoPrediccion, CategoriaPrediccion, PreguntaTrivia, Usuario
 from services.whatsapp import enviar_menu_principal, enviar_mensaje
 
 
 def handle_menu_flow(
+    session: Any,
     msg_from: str,
     msg_input: str,
     msg_id: str,
@@ -17,74 +20,58 @@ def handle_menu_flow(
         triv_inicio     – lanza la primera pregunta de trivia
         pred_inicio     – verifica si hay predicciones abiertas y las inicia
     """
-    try:
-        if user.paso_actual == "menu_principal":
-            return _despachar_opcion_menu(msg_from, msg_id, user)
+    if user.paso_actual == "menu_principal":
+        return _despachar_opcion_menu(session, msg_from, msg_id, user)
 
-        if user.paso_actual == "ver_ranking":
-            return _mostrar_ranking(msg_from, user)
+    if user.paso_actual == "ver_ranking":
+        return _mostrar_ranking(session, msg_from, user)
 
-        if user.paso_actual == "triv_inicio":
-            return _iniciar_trivia(msg_from, user)
+    if user.paso_actual == "triv_inicio":
+        return _iniciar_trivia(session, msg_from, user)
 
-        if user.paso_actual == "pred_inicio":
-            return _iniciar_prediccion(msg_from, user)
+    if user.paso_actual == "pred_inicio":
+        return _iniciar_prediccion(session, msg_from, user)
 
-        return False
-    except Exception:
-        db.session.rollback()
-        raise
+    return False
 
 
 # ---------------------------------------------------------------------------
 # Handlers privados
 # ---------------------------------------------------------------------------
 
-def _despachar_opcion_menu(msg_from: str, msg_id: str, user: Usuario) -> bool:
+def _despachar_opcion_menu(
+    session: Any, msg_from: str, msg_id: str, user: Usuario
+) -> bool:
     """Procesa el botón elegido en el menú principal."""
     if msg_id == "btn_ranking":
         user.paso_actual = "ver_ranking"
-        db.session.commit()
-        return _mostrar_ranking(msg_from, user)
+        return _mostrar_ranking(session, msg_from, user)
 
     if msg_id == "btn_trivia":
         user.paso_actual = "triv_inicio"
-        db.session.commit()
-        return _iniciar_trivia(msg_from, user)
+        return _iniciar_trivia(session, msg_from, user)
 
     if msg_id == "btn_prediccion":
         user.paso_actual = "pred_inicio"
-        db.session.commit()
-        return _iniciar_prediccion(msg_from, user)
+        return _iniciar_prediccion(session, msg_from, user)
 
     # Mensaje no reconocido desde el menú: reenviar opciones.
     enviar_menu_principal(msg_from)
     return True
 
 
-def _mostrar_ranking(msg_from: str, user: Usuario) -> bool:
-    """Consulta el top 5 usando total_score (PuntosHistorico) y lo envía como texto."""
-    from logic.ranking import obtener_top  # noqa: PLC0415
+def _mostrar_ranking(session: Any, msg_from: str, user: Usuario) -> bool:
+    """Envía el Top 10 global + posición propia si no aparece en el top."""
+    from logic.ranking import generar_mensaje_ranking  # noqa: PLC0415
 
-    entradas = obtener_top(limite=5)
-
-    if not entradas:
-        texto = "🏆 *Ranking*\n\nAún no hay puntos registrados. ¡Sé el primero!"
-    else:
-        lineas = ["🏆 *Ranking — Top 5*\n"]
-        for e in entradas:
-            lineas.append(f"{e.medalla} {e.nombre} — {e.puntos} pts")
-        texto = "\n".join(lineas)
-
-    enviar_mensaje(msg_from, texto)
+    enviar_mensaje(msg_from, generar_mensaje_ranking(session, user))
 
     user.paso_actual = "menu_principal"
-    db.session.commit()
     enviar_menu_principal(msg_from)
     return True
 
 
-def _iniciar_trivia(msg_from: str, user: Usuario) -> bool:
+def _iniciar_trivia(session: Any, msg_from: str, user: Usuario) -> bool:
     """
     Consulta preguntas activas en DB, resetea los contadores del usuario
     y envía la primera pregunta con enviar_primera_pregunta (logic.trivia).
@@ -93,7 +80,7 @@ def _iniciar_trivia(msg_from: str, user: Usuario) -> bool:
     from logic.trivia import enviar_primera_pregunta  # noqa: PLC0415
 
     preguntas: list[PreguntaTrivia] = (
-        PreguntaTrivia.query
+        session.query(PreguntaTrivia)
         .filter_by(activa=True)
         .order_by(PreguntaTrivia.id)
         .all()
@@ -106,7 +93,6 @@ def _iniciar_trivia(msg_from: str, user: Usuario) -> bool:
             "El administrador las cargará pronto.",
         )
         user.paso_actual = "menu_principal"
-        db.session.commit()
         enviar_menu_principal(msg_from)
         return True
 
@@ -114,23 +100,22 @@ def _iniciar_trivia(msg_from: str, user: Usuario) -> bool:
     user.trivia_index = 0
     user.trivia_score = 0
     user.trivia_correctas = 0
-    db.session.commit()
 
     enviar_primera_pregunta(msg_from, preguntas)
     return True
 
 
-def _iniciar_prediccion(msg_from: str, user: Usuario) -> bool:
+def _iniciar_prediccion(session: Any, msg_from: str, user: Usuario) -> bool:
     """
     Consulta la categoría activa y sus caballos.
-    Si todo está disponible, fija el estado en pred_seleccionando y envía
-    la lista de caballos (botones ≤3, lista interactiva >3).
+    Si todo está disponible, resetea el acumulador de predicción, fija el
+    estado en pred_seleccionando y envía la lista de caballos para el puesto 1.
     Importación diferida para evitar dependencias circulares.
     """
-    from logic.prediccion import enviar_caballos_categoria  # noqa: PLC0415
+    from logic.prediccion import enviar_caballos_categoria, _label_puesto  # noqa: PLC0415
 
     categoria: CategoriaPrediccion | None = (
-        CategoriaPrediccion.query.filter_by(activa=True).first()
+        session.query(CategoriaPrediccion).filter_by(activa=True).first()
     )
 
     if categoria is None:
@@ -140,12 +125,11 @@ def _iniciar_prediccion(msg_from: str, user: Usuario) -> bool:
             "El administrador la abrirá cuando comience la siguiente prueba.",
         )
         user.paso_actual = "menu_principal"
-        db.session.commit()
         enviar_menu_principal(msg_from)
         return True
 
     caballos: list[CaballoPrediccion] = (
-        CaballoPrediccion.query.filter_by(categoria_id=categoria.id).all()
+        session.query(CaballoPrediccion).filter_by(categoria_id=categoria.id).all()
     )
 
     if not caballos:
@@ -155,12 +139,24 @@ def _iniciar_prediccion(msg_from: str, user: Usuario) -> bool:
             "caballos registrados. Intenta más tarde.",
         )
         user.paso_actual = "menu_principal"
-        db.session.commit()
         enviar_menu_principal(msg_from)
         return True
 
-    user.paso_actual = "pred_seleccionando"
-    db.session.commit()
+    puestos_totales = categoria.puestos_a_premiar or 5
 
-    enviar_caballos_categoria(msg_from, categoria, caballos)
+    # Reset del acumulador y sincronización del token de versión.
+    # buffer_categoria_id queda alineado: el guard O(1) de handle_pred_flow
+    # no necesitará limpiar nada en los mensajes siguientes de esta sesión.
+    user.prediccion_actual   = {}
+    user.buffer_categoria_id = categoria.id
+    user.paso_actual         = "pred_seleccionando"
+
+    label_puesto1 = _label_puesto(1, puestos_totales)
+    enviar_mensaje(
+        msg_from,
+        f"🏇 Vas a predecir *{puestos_totales} puestos* para:\n"
+        f"*{categoria.nombre_categoria}*\n\n"
+        f"Empieza eligiendo el *{label_puesto1}*:",
+    )
+    enviar_caballos_categoria(msg_from, categoria, caballos, label_puesto1)
     return True

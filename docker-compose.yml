@@ -1,0 +1,137 @@
+# ── Bot Equino — Orquestación Docker ─────────────────────────────────────────
+# Servicios: web · worker · redis · db · backup (pg_dump) · ngrok
+#
+# Fuente única de verdad para credenciales de BD: archivo .env del proyecto.
+# Las variables POSTGRES_USER, POSTGRES_PASSWORD y POSTGRES_DB se definen ahí
+# y se propagan a web, worker y backup.
+#
+# Uso rápido en el VPS:
+#   docker compose up -d --build
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Bloque de variables reutilizable (ancla YAML).
+# Evita repetir las mismas claves en 'web' y 'worker'.
+x-postgres-env: &postgres-env
+  POSTGRES_USER:     ${POSTGRES_USER:-botequino}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-equino_secret}
+  POSTGRES_DB:       ${POSTGRES_DB:-botequino_db}
+  POSTGRES_HOST:     db          # nombre del servicio interno de Docker
+  POSTGRES_PORT:     5432
+
+services:
+
+  # ── Web: Flask + Gunicorn ──────────────────────────────────────────────────
+  web:
+    build: .
+    # init_db.py ejecuta Alembic (baseline001+) antes de Gunicorn.
+    command: >
+      sh -c "python init_db.py && gunicorn -w 4 -b 0.0.0.0:10000 --timeout 120 app:app"
+    ports:
+      - "10000:10000"
+    env_file:
+      - .env                         # carga META_ACCESS_TOKEN, META_PHONE_ID, etc.
+    environment:
+      <<: *postgres-env              # inyecta las 5 variables POSTGRES_*
+      REDIS_URL: redis://redis:6379
+      FLASK_APP: app:create_app       # flask db migrate / CLI Alembic en one-off
+      MOCK_META: "true"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - .:/app                       # código local (p. ej. scripts/) visible en el contenedor
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:10000/')"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  # ── Worker: proceso RQ ─────────────────────────────────────────────────────
+ # --- Worker: proceso RQ ---
+  worker:
+    build: .
+    command: >
+      sh -c "python init_db.py && python3 worker.py"
+    env_file:
+      - .env
+    environment:
+      <<: *postgres-env            # mismas variables que 'web'
+      REDIS_URL: redis://redis:6379
+      FLASK_APP: app:create_app
+      MOCK_META: "true"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      web:
+        condition: service_healthy  # espera a que init_db.py + Gunicorn estén listos
+    restart: unless-stopped
+
+  # ── Redis: cola de tareas ──────────────────────────────────────────────────
+  redis:
+    image: redis:alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── PostgreSQL: base de datos principal ───────────────────────────────────
+  db:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      # Lee exactamente las mismas variables que web y worker.
+      # Si el volumen ya existe con credenciales distintas, bórralo primero:
+      #   docker compose down -v && docker compose up -d --build
+      POSTGRES_USER:     ${POSTGRES_USER:-botequino}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-equino_secret}
+      POSTGRES_DB:       ${POSTGRES_DB:-botequino_db}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # Las variables se expanden aquí también; coherente con el servicio.
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-botequino} -d ${POSTGRES_DB:-botequino_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Backup: dumps PostgreSQL programados (prodrigestivill/postgres-backup-local)
+  backup:
+    image: prodrigestivill/postgres-backup-local
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      <<: *postgres-env
+      # Cron: 02:00 (interpretado según TZ del contenedor; define TZ en .env p. ej. America/Bogota)
+      SCHEDULE: "0 2 * * *"
+      BACKUP_KEEP_DAYS: "7"
+    volumes:
+      - ./backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # ── Ngrok: túnel HTTPS público para el webhook de Meta ───────────────────
+  ngrok:
+    image: ngrok/ngrok:latest
+    command: http web:10000
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN}
+    depends_on:
+      web:
+        condition: service_healthy
+    ports:
+      - "4040:4040"                  # dashboard de ngrok: http://localhost:4040
+    restart: unless-stopped
+
+# ── Volúmenes persistentes ────────────────────────────────────────────────────
+volumes:
+  postgres_data:

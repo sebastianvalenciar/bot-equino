@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+venv/
+venv_wsl/
+.git/
+instance/*.db
+instance/*.db-shm
+instance/*.db-wal

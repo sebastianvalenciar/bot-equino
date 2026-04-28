@@ -7,8 +7,10 @@ de importación. Esto evita errores en entornos donde Redis no está disponible
 durante las pruebas unitarias o la carga del módulo.
 
 Uso en el webhook (enqueue):
+    from services.handler import procesar_tarea_mensaje
     from services.queue_client import get_queue
-    get_queue().enqueue(task_fn, payload)
+    q = get_queue()
+    q.enqueue(procesar_tarea_mensaje, payload)
 
 Uso en el ranking (caché):
     from services.queue_client import get_redis
@@ -22,7 +24,7 @@ from typing import Optional
 import redis
 from rq import Queue
 
-_QUEUE_NAME = "mensajes_whatsapp"
+from config import Config
 
 _redis_client: Optional[redis.Redis] = None
 _rq_queue: Optional[Queue] = None
@@ -47,5 +49,5 @@ def get_queue() -> Queue:
     """Devuelve la cola RQ singleton del proceso actual."""
     global _rq_queue
     if _rq_queue is None:
-        _rq_queue = Queue(_QUEUE_NAME, connection=get_redis())
+        _rq_queue = Queue(Config.RQ_QUEUE_NAME, connection=get_redis())
     return _rq_queue

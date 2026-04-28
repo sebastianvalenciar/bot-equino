@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from typing import Any
+
+from sqlalchemy.exc import IntegrityError
+
 from logic.ranking import invalidar_cache_ranking
-from models import PreguntaTrivia, PuntosHistorico, Usuario, db
+from models import PreguntaTrivia, PuntosHistorico, TriviaRespuesta, Usuario
 from services.whatsapp import enviar_botones, enviar_menu_principal, enviar_mensaje
 
 
 def handle_triv_flow(
+    session: Any,
     msg_from: str,
     msg_input: str,
     msg_id: str,
@@ -17,87 +22,131 @@ def handle_triv_flow(
     Flujo por mensaje:
       1. Carga todas las preguntas activas ordenadas por id.
       2. Recupera la pregunta correspondiente al trivia_index actual.
-      3. Valida msg_id contra respuesta_correcta; si coincide, suma 1 a trivia_score.
-      4. Incrementa trivia_index y hace commit.
-      5. Si existe la siguiente pregunta la envía; si no, muestra resultado y vuelve al menú.
+      3. Verifica idempotencia (TriviaRespuesta con UniqueConstraint).
+      4. Valida msg_id contra respuesta_correcta; si coincide, suma 1 a trivia_score.
+      5. Registra TriviaRespuesta e incrementa trivia_index.
+      6. Si existe la siguiente pregunta la envía; si no, muestra resultado y vuelve al menú.
+
+    La persistencia la confirma ``handle_message`` (un único commit al final).
     """
-    try:
-        if user.paso_actual != "triv_respondiendo":
-            return False
+    if user.paso_actual != "triv_respondiendo":
+        return False
 
-        preguntas: list[PreguntaTrivia] = (
-            PreguntaTrivia.query
-            .filter_by(activa=True)
-            .order_by(PreguntaTrivia.id)
-            .all()
-        )
+    preguntas: list[PreguntaTrivia] = (
+        session.query(PreguntaTrivia)
+        .filter_by(activa=True)
+        .order_by(PreguntaTrivia.id)
+        .all()
+    )
 
-        if not preguntas:
-            user.paso_actual = "menu_principal"
-            db.session.commit()
-            enviar_mensaje(msg_from, "⚠️ No hay preguntas de trivia activas en este momento.")
-            enviar_menu_principal(msg_from)
-            return True
+    if not preguntas:
+        user.paso_actual = "menu_principal"
+        enviar_mensaje(msg_from, "⚠️ No hay preguntas de trivia activas en este momento.")
+        enviar_menu_principal(msg_from)
+        return True
 
-        total = len(preguntas)
-        idx_actual = user.trivia_index or 0
+    total = len(preguntas)
+    idx_actual = user.trivia_index or 0
 
-        # --- Validar respuesta de la pregunta en curso ---
-        if 0 <= idx_actual < total:
-            if msg_id == preguntas[idx_actual].respuesta_correcta:
+    # --- Validar respuesta de la pregunta en curso ---
+    if 0 <= idx_actual < total:
+        pregunta_actual = preguntas[idx_actual]
+
+        ya_respondida = session.query(TriviaRespuesta).filter_by(
+            usuario_id=user.id, pregunta_id=pregunta_actual.id
+        ).first() is not None
+
+        if ya_respondida:
+            enviar_mensaje(msg_from, "🚫 Ya has participado en esta pregunta.")
+        else:
+            es_correcta = msg_id == pregunta_actual.respuesta_correcta
+            if es_correcta:
                 user.trivia_score = (user.trivia_score or 0) + 1
 
-        # --- Avanzar al siguiente índice ---
-        user.trivia_index = idx_actual + 1
-        db.session.commit()
-
-        nuevo_idx = user.trivia_index
-
-        if nuevo_idx < total:
-            # Hay siguiente pregunta: formatear y enviar.
-            siguiente = preguntas[nuevo_idx]
-            enviar_botones(
-                msg_from,
-                f"❓ *Pregunta {nuevo_idx + 1}/{total}:*\n\n{siguiente.pregunta}",
-                _opciones_a_botones(siguiente.opciones),
+            _registrar_respuesta(
+                session, user.id, pregunta_actual.id, msg_id, es_correcta
             )
-        else:
-            # Trivia finalizada: registrar puntos y regresar al menú.
-            score = user.trivia_score or 0
-            user.paso_actual = "menu_principal"
 
-            # Registrar en historial sólo si el usuario respondió algo correctamente.
-            # categoria_id=None y puesto=None porque la trivia no está ligada a categoría.
-            if score > 0:
-                db.session.add(
-                    PuntosHistorico(
-                        usuario_id=user.id,
-                        categoria_id=None,
-                        puntos=score,
-                        puesto=None,
-                        tipo="TRIVIA",
-                    )
+            if es_correcta:
+                enviar_mensaje(msg_from, "✅ ¡Correcto!")
+            else:
+                resp_label = pregunta_actual.opciones.get(
+                    pregunta_actual.respuesta_correcta,
+                    pregunta_actual.respuesta_correcta,
+                )
+                enviar_mensaje(
+                    msg_from,
+                    f"❌ Incorrecto. La respuesta era: *{resp_label}*.",
                 )
 
-            db.session.commit()
-            # Descarta la caché después del commit para que el próximo ranking
-            # incluya los puntos recién persistidos.
-            if score > 0:
-                invalidar_cache_ranking()
+    # --- Avanzar al siguiente índice ---
+    user.trivia_index = idx_actual + 1
 
-            # total_score se recalcula desde PuntosHistorico para reflejar el historial completo.
-            enviar_mensaje(
-                msg_from,
-                f"🏁 *¡Trivia finalizada!*\n\n"
-                f"Respondiste correctamente *{score} de {total}* preguntas.\n"
-                f"Puntuación total acumulada: *{user.total_score} pts* 🏆",
+    nuevo_idx = user.trivia_index
+
+    if nuevo_idx < total:
+        siguiente = preguntas[nuevo_idx]
+        enviar_botones(
+            msg_from,
+            f"❓ *Pregunta {nuevo_idx + 1}/{total}:*\n\n{siguiente.pregunta}",
+            _opciones_a_botones(siguiente.opciones),
+        )
+    else:
+        score = user.trivia_score or 0
+        user.paso_actual = "menu_principal"
+
+        if score > 0:
+            session.add(
+                PuntosHistorico(
+                    usuario_id=user.id,
+                    categoria_id=None,
+                    puntos=score,
+                    puesto=None,
+                    tipo="TRIVIA",
+                )
             )
-            enviar_menu_principal(msg_from)
+            session.query(Usuario).filter_by(id=user.id).update(
+                {
+                    "puntos_totales": Usuario.puntos_totales + score,
+                    "merito_trivia": score,
+                    "trivia_correctas": 0,
+                    "trivia_index": 0,
+                    "trivia_score": 0,
+                },
+                synchronize_session=False,
+            )
 
-        return True
-    except Exception:
-        db.session.rollback()
-        raise
+        if score > 0:
+            invalidar_cache_ranking()
+
+        session.flush()
+        session.refresh(user)
+
+        enviar_mensaje(
+            msg_from,
+            f"🏁 *¡Trivia finalizada!*\n\n"
+            f"Respondiste correctamente *{score} de {total}* preguntas.\n"
+            f"Puntuación total acumulada: *{user.puntos_totales} pts* 🏆",
+        )
+        enviar_menu_principal(msg_from)
+
+    return True
+
+
+def _registrar_respuesta(
+    session: Any, usuario_id: int, pregunta_id: int, opcion: str, es_correcta: bool
+) -> None:
+    """Inserta TriviaRespuesta; ante duplicado (savepoint) se ignora."""
+    try:
+        with session.begin_nested():
+            session.add(TriviaRespuesta(
+                usuario_id=usuario_id,
+                pregunta_id=pregunta_id,
+                opcion_elegida=opcion,
+                es_correcta=es_correcta,
+            ))
+    except IntegrityError:
+        pass
 
 
 # ---------------------------------------------------------------------------

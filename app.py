@@ -1,13 +1,21 @@
 import sqlite3
+import logging
+from typing import Any, Dict, Optional
 
-from flask import Flask
+from flask import Flask, jsonify
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
 from config import Config
-from models import db
+from extensions import db, migrate
 from routes.webhook import webhook_bp
+from utils.logging import configure_json_logging
 
+# ---------------------------------------------------------------------------
+# CONFIGURACIÓN GLOBAL DE LOGGING (FORZAR SALIDA EN DOCKER)
+# ---------------------------------------------------------------------------
+configure_json_logging()
+logger = logging.getLogger("bot.equino.app")
 
 # ---------------------------------------------------------------------------
 # PRAGMAs de SQLite — se activan en cada nueva conexión.
@@ -25,7 +33,7 @@ def _set_sqlite_pragmas(dbapi_conn, _record):
         dbapi_conn.execute("PRAGMA foreign_keys=ON")
 
 
-def _apply_migrations(app: Flask) -> None:
+def _apply_sqlite_legacy_patches(app: Flask) -> None:
     """
     Aplica todos los cambios de esquema necesarios sin borrar datos.
 
@@ -37,11 +45,17 @@ def _apply_migrations(app: Flask) -> None:
     """
     with app.app_context():
         with db.engine.connect() as conn:
-            # ── 1. Columnas simples ──────────────────────────────────────────
+            # ── 1. Columnas simples (ADD COLUMN idempotente) ─────────────────
             nuevas_columnas = [
-                ("usuario",              "trivia_index", "INTEGER DEFAULT 0"),
-                ("usuario",              "trivia_score",  "INTEGER DEFAULT 0"),
-                ("categoria_prediccion", "estado",        "VARCHAR(20) DEFAULT 'PREPARADA'"),
+                ("usuario",              "estado",              "VARCHAR(20) DEFAULT 'activo'"),
+                ("usuario",              "trivia_index",        "INTEGER DEFAULT 0"),
+                ("usuario",              "trivia_score",        "INTEGER DEFAULT 0"),
+                ("categoria_prediccion", "estado",              "VARCHAR(20) DEFAULT 'PREPARADA'"),
+                # Tipo de competencia (Regular=5, Gran Campeonato=6)
+                ("categoria_prediccion", "puestos_a_premiar",   "INTEGER NOT NULL DEFAULT 5"),
+                # Token de versión del buffer: evita UPDATE masivos O(N) al
+                # cambiar de competencia. NULL = sin competencia previa.
+                ("usuario",              "buffer_categoria_id", "INTEGER"),
             ]
             for tabla, columna, definicion in nuevas_columnas:
                 try:
@@ -85,33 +99,153 @@ def _apply_migrations(app: Flask) -> None:
                     ))
                     conn.commit()
 
+            # ── 3. Reconstrucción de prediccion_usuario ──────────────────────
+            # Objetivo: reemplazar caballo_id (FK entero, NOT NULL) por
+            # secuencia_caballos (VARCHAR, lista de IDs separados por coma).
+            # Guarda de idempotencia: si 'secuencia_caballos' ya existe, omitir.
+            pu_rows = conn.execute(
+                text("PRAGMA table_info(prediccion_usuario)")
+            ).fetchall()
 
-def create_app() -> Flask:
+            if pu_rows:
+                pu_cols = {row[1] for row in pu_rows}
+                if "secuencia_caballos" not in pu_cols:
+                    conn.execute(text("""
+                        CREATE TABLE _pu_tmp (
+                            id                 INTEGER  PRIMARY KEY AUTOINCREMENT,
+                            usuario_id         INTEGER  NOT NULL,
+                            categoria_id       INTEGER  NOT NULL,
+                            secuencia_caballos VARCHAR(200) NOT NULL DEFAULT '',
+                            fecha_registro     DATETIME NOT NULL,
+                            UNIQUE (usuario_id, categoria_id)
+                        )
+                    """))
+                    # Migrar datos: caballo_id se convierte en secuencia de un elemento.
+                    conn.execute(text("""
+                        INSERT INTO _pu_tmp
+                               (id, usuario_id, categoria_id, secuencia_caballos, fecha_registro)
+                        SELECT  id, usuario_id, categoria_id,
+                                CAST(caballo_id AS TEXT),
+                                fecha_registro
+                        FROM    prediccion_usuario
+                    """))
+                    conn.execute(text("DROP TABLE prediccion_usuario"))
+                    conn.execute(text(
+                        "ALTER TABLE _pu_tmp RENAME TO prediccion_usuario"
+                    ))
+                    conn.commit()
+
+
+def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     app = Flask(__name__)
     app.config.from_object(Config)
+    if test_config:
+        app.config.update(test_config)
+
+    # En tests (TESTING=True) no exigimos META_*: la app se crea con SQLite en
+    # memoria y sin llamadas reales a Meta.
+    if not app.config.get("TESTING"):
+        # Fail-fast: aborta el arranque si ACCESS_TOKEN o PHONE_NUMBER_ID no están
+        # definidas. Evita que el proceso arranque y comience a servir peticiones
+        # que luego fallarán con 401 en Meta API.
+        Config.validate()
+
     db.init_app(app)
+    migrate.init_app(app, db)
+    # Registra metadata para Alembic / create_all coherente con ``models.py``.
+    import models  # noqa: F401,E402
+
     app.register_blueprint(webhook_bp)
-
-    with app.app_context():
-        db.create_all()       # Crea tablas nuevas (PreguntaTrivia, etc.)
-
-    _apply_migrations(app)    # Añade columnas nuevas a tablas ya existentes
 
     @app.route("/")
     def home():
         return "Motor Equino Live", 200
 
+    @app.route("/health")
+    def health():
+        checks: dict[str, Any] = {}
+        ok = True
+
+        try:
+            with db.engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+                checks["postgresql"] = {
+                    "status": "ok",
+                    "dialect": db.engine.dialect.name,
+                }
+        except Exception as exc:
+            ok = False
+            checks["postgresql"] = {"status": "error", "detail": str(exc)}
+
+        try:
+            from services.queue_client import get_redis
+
+            redis_client = get_redis()
+            redis_client.ping()
+            checks["redis"] = {"status": "ok"}
+        except Exception as exc:
+            ok = False
+            checks["redis"] = {"status": "error", "detail": str(exc)}
+
+        try:
+            from services.queue_client import get_queue
+
+            queue = get_queue()
+            pending = len(queue)
+            checks["rq"] = {
+                "status": "ok",
+                "queue": Config.RQ_QUEUE_NAME,
+                "pending": pending,
+            }
+            if pending > 100:
+                logger.warning(
+                    "event=rq.queue_backlog queue=%s pending=%s threshold=100",
+                    Config.RQ_QUEUE_NAME,
+                    pending,
+                    extra={
+                        "event": "rq.queue_backlog",
+                        "queue": Config.RQ_QUEUE_NAME,
+                        "pending": pending,
+                        "threshold": 100,
+                    },
+                )
+        except Exception as exc:
+            ok = False
+            checks["rq"] = {"status": "error", "detail": str(exc)}
+
+        status_code = 200 if ok else 503
+        return jsonify({"status": "ok" if ok else "unavailable", "checks": checks}), status_code
+
     return app
+
+
+def get_app() -> Flask:
+    """
+    Devuelve la instancia WSGI (singleton) sin depender de importaciones perezosas
+    dentro de tareas RQ/worker — evita ciclos con ``services.handler``.
+    """
+    global _wsgi_app
+    if _wsgi_app is None:
+        _wsgi_app = create_app()
+    return _wsgi_app
 
 
 # ---------------------------------------------------------------------------
 # Punto de entrada WSGI (Gunicorn, uvicorn, etc.) y desarrollo local.
 #
-# Gunicorn lo importa como módulo: `gunicorn app:app`.
-# La llamada a `app.run()` sólo ocurre al ejecutar el script directamente,
-# por lo que nunca interfiere con el servidor WSGI de producción.
+# Gunicorn importa `app:app`. La instancia se construye en el primer acceso
+# para que `pytest` y `from app import create_app` no ejecuten create_app()
+# al importar el módulo (evita Config.validate() y conexión real antes de
+# aplicar test_config en conftest).
 # ---------------------------------------------------------------------------
-app = create_app()
+_wsgi_app: Optional[Flask] = None
+
+
+def __getattr__(name: str) -> Flask:
+    if name == "app":
+        return get_app()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=10000)
+    create_app().run(host="0.0.0.0", port=10000)
