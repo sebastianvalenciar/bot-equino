@@ -5,13 +5,15 @@ predicciones persistidas coinciden con los intentos de guardado.
 
 Uso (desde la raíz del repo, con Postgres + seed de categoría ABIERTA):
 
-    python scripts/smoke_prediccion_integrity.py
+    python scripts/smoke_prediccion_integrity.py --n 50
 
 Requiere categoría activa ABIERTA y caballos (`seed.py predicciones`).
 """
 from __future__ import annotations
 
 import sys
+import time
+import argparse
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -30,8 +32,12 @@ from logic.prediccion import keys_for  # noqa: E402
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Smoke test de predicciones")
+    parser.add_argument("--n", type=int, default=100, help="Número de predicciones a insertar")
+    args = parser.parse_args()
+    n = args.n
+
     app = create_app()
-    n = 100  # uso moderado; subir a 1000 en staging controlado
     with app.app_context():
         cat = CategoriaPrediccion.query.filter_by(activa=True, estado="ABIERTA").first()
         if cat is None:
@@ -55,8 +61,13 @@ def main() -> None:
 
         before = PrediccionUsuario.query.filter_by(categoria_id=cat.id).count()
 
+        # Inyección dinámica: Usamos un timestamp para que cada ejecución genere
+        # teléfonos (y usuarios) únicos. Así evitamos el UniqueViolation en DB.
+        run_prefix = int(time.time()) % 10000 
+
         for i in range(n):
-            phone = f"57999{i:07d}"
+            # Formato: 57999 + 4 dígitos de run_id + 3 dígitos iterador
+            phone = f"57999{run_prefix:04d}{i:03d}"
             u = Usuario.query.filter_by(telefono=phone).first()
             if not u:
                 u = Usuario(
@@ -68,6 +79,7 @@ def main() -> None:
                 )
                 db.session.add(u)
                 db.session.flush()
+            
             db.session.add(
                 PrediccionUsuario(
                     usuario_id=u.id,
