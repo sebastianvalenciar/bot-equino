@@ -142,6 +142,16 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
     if test_config:
         app.config.update(test_config)
 
+    db_uri = str(app.config.get("SQLALCHEMY_DATABASE_URI", ""))
+    if db_uri.startswith("sqlite"):
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"connect_args": {"timeout": 30}}
+    else:
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+            "pool_size": 20,
+            "max_overflow": 10,
+            "pool_pre_ping": True,
+        }
+
     # En tests (TESTING=True) no exigimos META_*: la app se crea con SQLite en
     # memoria y sin llamadas reales a Meta.
     if not app.config.get("TESTING"):
@@ -194,17 +204,17 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
             pending = len(queue)
             checks["rq"] = {
                 "status": "ok",
-                "queue": Config.RQ_QUEUE_NAME,
+                "queue": Config.RQ_HIGH_QUEUE_NAME,
                 "pending": pending,
             }
             if pending > 100:
                 logger.warning(
                     "event=rq.queue_backlog queue=%s pending=%s threshold=100",
-                    Config.RQ_QUEUE_NAME,
+                    Config.RQ_HIGH_QUEUE_NAME,
                     pending,
                     extra={
                         "event": "rq.queue_backlog",
-                        "queue": Config.RQ_QUEUE_NAME,
+                        "queue": Config.RQ_HIGH_QUEUE_NAME,
                         "pending": pending,
                         "threshold": 100,
                     },

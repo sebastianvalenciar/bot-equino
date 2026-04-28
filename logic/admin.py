@@ -30,6 +30,7 @@ _ESTADO_ICONO: dict[str, str] = {
     "PREPARADA":  "🟡",
     "ABIERTA":    "🟢",
     "CERRADA":    "🔴",
+    "EN_PROCESO": "⏳",
     "PROCESADA":  "🏁",
 }
 
@@ -484,9 +485,9 @@ def _configurar_puntos(
     if not cat:
         raise DomainError(f"⚠️ No existe ninguna categoría con ID *{cat_id}*.")
 
-    if cat.estado in ("PROCESADA",):
+    if cat.estado in ("EN_PROCESO", "PROCESADA"):
         raise DomainError(
-            f"⚠️ La categoría *{cat.nombre_categoria}* ya fue PROCESADA.\n"
+            f"⚠️ La categoría *{cat.nombre_categoria}* está en estado *{cat.estado}*.\n"
             "No se puede modificar la escala de puntos.",
         )
 
@@ -601,23 +602,30 @@ def _procesar_veredicto(session: Any, msg_from: str, lista_ganadores: list[int])
             + "\n\nVerifica con `admin listar categorias`.",
         )
 
-    # ── 6. Delegar al motor de calificación ─────────────────────────────
-    resultado = procesar_calificacion_categoria(
-        session,
-        categoria.id,
-        ",".join(veredicto_csv_ids),
-    )
+    veredicto_csv = ",".join(veredicto_csv_ids)
+    categoria_id = int(categoria.id)
+    categoria_nombre = categoria.nombre_categoria
+    categoria.estado = "EN_PROCESO"
+    categoria.activa = False
 
-    # ── 7. Reportar al admin ─────────────────────────────────────────────
-    resumen = "\n".join(resultado["detalle"]) if resultado["detalle"] else "  _(sin coincidencias)_"
+    def _enqueue_veredicto() -> None:
+        from services.queue_client import get_heavy_queue
+        from services.tasks import procesar_veredicto_pesado
+
+        get_heavy_queue().enqueue(
+            procesar_veredicto_pesado,
+            categoria_id,
+            veredicto_csv,
+            msg_from,
+        )
+
+    session.info.setdefault("after_commit_jobs", []).append(_enqueue_veredicto)
+
     enviar_mensaje(
         msg_from,
-        f"🏆 Veredicto ejecutado: *'{categoria.nombre_categoria}'*\n\n"
-        f"{resumen}\n\n"
-        f"📊 Predicciones evaluadas: *{resultado['total_predicciones']}*\n"
-        f"👥 Usuarios premiados: *{resultado['usuarios_premiados']}*\n"
-        f"⭐ Aciertos totales:    *{resultado['aciertos_totales']}*\n"
-        "Competencia marcada como PROCESADA. ✅",
+        f"⏳ Veredicto recibido para *'{categoria_nombre}'*.\n\n"
+        "La calificación masiva fue enviada a la cola `calculos_pesados`.\n"
+        "Te avisaré cuando termine y la categoría quede PROCESADA.",
     )
     return True
 
@@ -627,6 +635,47 @@ def _procesar_veredicto(session: Any, msg_from: str, lista_ganadores: list[int])
 # ---------------------------------------------------------------------------
 
 _BATCH_SIZE = 500
+
+
+def revertir_puntos_prediccion_categoria(session: Any, categoria_id: int) -> int:
+    """
+    Elimina todos los ``PuntosHistorico`` tipo PREDICCION de la categoría y
+    revierte ``puntos_totales`` / ``merito_categoria`` en ``Usuario``.
+
+    No cambia el estado de la categoría ni envía mensajes (reintentos RQ /
+    limpieza antes de recalcular). Devuelve la cantidad de filas eliminadas.
+    """
+    registros = (
+        session.query(PuntosHistorico)
+        .filter_by(categoria_id=categoria_id, tipo="PREDICCION")
+        .all()
+    )
+    if not registros:
+        return 0
+
+    puntos_por_usuario: dict[int, int] = {}
+    for reg in registros:
+        puntos_por_usuario[reg.usuario_id] = (
+            puntos_por_usuario.get(reg.usuario_id, 0) + reg.puntos
+        )
+
+    for uid, puntos_a_restar in puntos_por_usuario.items():
+        session.query(Usuario).filter_by(id=uid).update(
+            {
+                "puntos_totales": func.greatest(
+                    Usuario.puntos_totales - puntos_a_restar, 0
+                ),
+                "merito_categoria": 0,
+            },
+            synchronize_session=False,
+        )
+
+    session.query(PuntosHistorico).filter_by(
+        categoria_id=categoria_id, tipo="PREDICCION"
+    ).delete(synchronize_session=False)
+
+    invalidar_cache_ranking()
+    return len(registros)
 
 
 def procesar_calificacion_categoria(
@@ -662,27 +711,47 @@ def procesar_calificacion_categoria(
     ------
     DomainError  – categoría inexistente, estado inválido, CSV malformado
     """
-    # ── 1. Validaciones de estado ─────────────────────────────────────────
-    categoria: CategoriaPrediccion | None = session.get(CategoriaPrediccion, categoria_id)
+    # ── 1. Validaciones de estado (opcionalmente bloquea la fila en Postgres) ─
+    stmt = session.query(CategoriaPrediccion).filter_by(id=categoria_id)
+    bind = session.get_bind()
+    if bind is not None and getattr(bind.dialect, "name", None) == "postgresql":
+        stmt = stmt.with_for_update()
+    categoria = stmt.first()
     if categoria is None:
         raise DomainError(f"⚠️ Categoría ID={categoria_id} no existe.")
-    if categoria.estado != "CERRADA":
+
+    if categoria.estado == "PROCESADA":
+        total_pred = (
+            session.query(PrediccionUsuario).filter_by(categoria_id=categoria_id).count()
+        )
+        premiados = (
+            session.query(PuntosHistorico.usuario_id)
+            .filter(
+                PuntosHistorico.categoria_id == categoria_id,
+                PuntosHistorico.tipo == "PREDICCION",
+                PuntosHistorico.puntos > 0,
+            )
+            .distinct()
+            .count()
+        )
+        return {
+            "total_predicciones": total_pred,
+            "usuarios_premiados": int(premiados),
+            "aciertos_totales": 0,
+            "detalle": [
+                "  _(Sin recálculo — la categoría ya estaba PROCESADA; trabajo duplicado omitido)_"
+            ],
+            "job_duplicado": True,
+        }
+
+    if categoria.estado not in ("CERRADA", "EN_PROCESO"):
         raise DomainError(
             f"⚠️ La categoría '{categoria.nombre_categoria}' está en estado "
-            f"'{categoria.estado}'. Se requiere CERRADA."
+            f"'{categoria.estado}'. Se requiere CERRADA o EN_PROCESO."
         )
 
-    # ── Idempotencia: abortar si ya se calificó esta categoría ────────
-    ya_calificada = (
-        session.query(PuntosHistorico)
-        .filter_by(categoria_id=categoria_id, tipo="PREDICCION")
-        .first()
-    ) is not None
-    if ya_calificada:
-        raise DomainError(
-            f"⚠️ La categoría '{categoria.nombre_categoria}' ya fue calificada. "
-            "No se pueden sumar puntos de nuevo."
-        )
+    # ── Reintento / estado inconsistente: limpiar puntos previos antes de insertar ─
+    revertir_puntos_prediccion_categoria(session, categoria_id)
 
     puestos_totales = categoria.puestos_a_premiar or 5
 

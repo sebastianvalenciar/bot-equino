@@ -1,6 +1,6 @@
 """
-Worker RQ — escucha la cola definida en ``Config.RQ_QUEUE_NAME`` (p. ej.
-``mensajes_whatsapp``) y procesa mensajes de WhatsApp.
+Worker RQ — escucha dos colas en orden de prioridad:
+``mensajes_whatsapp`` (alta) y ``calculos_pesados`` (baja).
 
 Arranque
 --------
@@ -16,11 +16,8 @@ Variables de entorno necesarias (las mismas que usa la aplicación principal):
 
 Número de workers
 -----------------
-Para escalar horizontalmente basta con ejecutar múltiples instancias en
-terminales/contenedores distintos. Cada proceso Python es un worker independiente
-y comparte la misma cola en Redis:
-    python worker.py   # proceso 1
-    python worker.py   # proceso 2
+En Docker Compose se declaran 4 réplicas del worker; cada proceso escucha ambas
+colas y RQ prioriza la primera cola de la lista.
 
 Notas de producción
 -------------------
@@ -73,16 +70,20 @@ logger.info(
 
 if __name__ == "__main__":
     redis_conn = redis.from_url(_REDIS_URL)
-    queues = [Queue(Config.RQ_QUEUE_NAME, connection=redis_conn)]
+    # Orden = prioridad RQ: índice 0 antes que 1 (mensajes_whatsapp → calculos_pesados).
+    queues = [
+        Queue(Config.RQ_HIGH_QUEUE_NAME, connection=redis_conn),
+        Queue(Config.RQ_LOW_QUEUE_NAME, connection=redis_conn),
+    ]
 
     logger.info(
-        "event=worker.ready redis_url=%s queue=%s",
+        "event=worker.ready redis_url=%s queues=%s",
         _REDIS_URL,
-        Config.RQ_QUEUE_NAME,
+        [q.name for q in queues],
         extra={
             "event": "worker.ready",
             "redis_url": _REDIS_URL,
-            "queue": Config.RQ_QUEUE_NAME,
+            "queues": [q.name for q in queues],
         },
     )
 

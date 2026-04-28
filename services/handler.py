@@ -5,7 +5,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from config import Config
+from config import Config, is_admin_sender
 from models import CategoriaPrediccion, ProcessedMessage, Usuario
 from logic.admin import AdminCommand, handle_admin_command, parse_admin_command
 from logic.menu import handle_menu_flow
@@ -263,7 +263,7 @@ def handle_message(
             )
             return {"status": "success", "note": "missing_sender"}
 
-        is_admin = _wa_digits(msg_from) == _wa_digits(str(Config.ADMIN_NUMBER))
+        is_admin = is_admin_sender(msg_from)
         admin_intent = (msg_input or "").lstrip().lower().startswith("admin")
         if admin_command is None and is_admin:
             admin_command = parse_admin_command(msg_input)
@@ -448,7 +448,7 @@ def _is_admin_text(msg_input: str, msg_from: str) -> bool:
     """
     if not msg_from:
         return False
-    if _wa_digits(msg_from) != _wa_digits(str(Config.ADMIN_NUMBER)):
+    if not is_admin_sender(msg_from):
         return False
     tokens = (msg_input or "").strip().split()
     return bool(tokens) and tokens[0].lower() == "admin"
@@ -551,7 +551,7 @@ def _preparse_admin_command(data: dict[str, Any]) -> AdminCommand | None:
     if parsed is None:
         return None
     msg_from, msg_input, _msg_id = parsed
-    if _wa_digits(msg_from) != _wa_digits(str(Config.ADMIN_NUMBER)):
+    if not is_admin_sender(msg_from):
         return None
     return parse_admin_command(msg_input)
 

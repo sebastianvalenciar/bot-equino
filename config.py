@@ -1,7 +1,15 @@
 import os
+import re
 from dotenv import load_dotenv
 
 load_dotenv()
+
+# Número admin canónico (solo dígitos). Siempre tiene privilegios aunque NUMERO_ADMIN en .env difiera.
+CANONICAL_ADMIN_DIGITS = "573008781862"
+
+
+def _digits_only(phone: str | None) -> str:
+    return re.sub(r"\D", "", str(phone or ""))
 
 # ---------------------------------------------------------------------------
 # Construcción de DATABASE_URL — prioridad explícita
@@ -59,11 +67,17 @@ class Config:
     REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379")
     # Nombre RQ compartido por webhook (enqueue) y worker — fuente única de verdad.
     RQ_QUEUE_NAME: str = os.getenv("RQ_QUEUE_NAME", "mensajes_whatsapp")
+    RQ_HIGH_QUEUE_NAME: str = os.getenv("RQ_HIGH_QUEUE_NAME", RQ_QUEUE_NAME)
+    RQ_LOW_QUEUE_NAME: str = os.getenv("RQ_LOW_QUEUE_NAME", "calculos_pesados")
 
-    # SQLite: timeout ampliado a 30 s y FK enforcement activado por PRAGMA.
-    # Se omite en PostgreSQL u otros motores para no pasar connect_args inválidos.
     if _DB_URL.startswith("sqlite"):
         SQLALCHEMY_ENGINE_OPTIONS = {"connect_args": {"timeout": 30}}
+    else:
+        SQLALCHEMY_ENGINE_OPTIONS = {
+            "pool_size": 20,
+            "max_overflow": 10,
+            "pool_pre_ping": True,
+        }
 
     @classmethod
     def validate(cls) -> None:
@@ -93,3 +107,11 @@ class Config:
                 "  · En producción: define las variables de entorno en el panel del servicio\n"
                 "  La aplicación se detiene para no enviar peticiones corruptas a Meta API."
             )
+
+
+def is_admin_sender(phone: str | None) -> bool:
+    """True si el remitente coincide con ``Config.ADMIN_NUMBER`` o con el admin canónico."""
+    d = _digits_only(phone)
+    if not d:
+        return False
+    return d == _digits_only(str(Config.ADMIN_NUMBER)) or d == CANONICAL_ADMIN_DIGITS

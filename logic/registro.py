@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from config import Config
+from config import is_admin_sender
 from models import Asociacion, Usuario
 from services.whatsapp import (
     enviar_botones,
@@ -112,7 +112,7 @@ def handle_reg_flow(
         return True
 
     # Estado "idle": el usuario está registrado esperando el llamado.
-    if user.paso_actual == "reg_esperando" and msg_from != Config.ADMIN_NUMBER:
+    if user.paso_actual == "reg_esperando" and not is_admin_sender(msg_from):
         enviar_mensaje(
             msg_from,
             "🐴 Estás en la gradería. Espera a que el anunciador abra una categoría o envíe una trivia.",

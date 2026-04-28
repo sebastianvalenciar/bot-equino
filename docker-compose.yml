@@ -35,6 +35,10 @@ services:
       REDIS_URL: redis://redis:6379
       FLASK_APP: app:create_app       # flask db migrate / CLI Alembic en one-off
       MOCK_META: "true"
+      # Colas RQ (web enqueue): alta → mensajes_whatsapp, baja → calculos_pesados
+      RQ_HIGH_QUEUE_NAME: mensajes_whatsapp
+      RQ_LOW_QUEUE_NAME: calculos_pesados
+      NUMERO_ADMIN: "573008781862"
     depends_on:
       db:
         condition: service_healthy
@@ -50,10 +54,10 @@ services:
       start_period: 30s
     restart: unless-stopped
 
-  # ── Worker: proceso RQ ─────────────────────────────────────────────────────
- # --- Worker: proceso RQ ---
+  # ── Worker: proceso RQ (mensajes_whatsapp prioridad 1, calculos_pesados prioridad 2)
   worker:
     build: .
+    # worker.py construye Worker([Queue(high), Queue(low)]): prioritiza mensajes_whatsapp.
     command: >
       sh -c "python init_db.py && python3 worker.py"
     env_file:
@@ -63,6 +67,9 @@ services:
       REDIS_URL: redis://redis:6379
       FLASK_APP: app:create_app
       MOCK_META: "true"
+      RQ_HIGH_QUEUE_NAME: mensajes_whatsapp
+      RQ_LOW_QUEUE_NAME: calculos_pesados
+      NUMERO_ADMIN: "573008781862"
     depends_on:
       db:
         condition: service_healthy
@@ -70,6 +77,8 @@ services:
         condition: service_healthy
       web:
         condition: service_healthy  # espera a que init_db.py + Gunicorn estén listos
+    deploy:
+      replicas: 4
     restart: unless-stopped
 
   # ── Redis: cola de tareas ──────────────────────────────────────────────────

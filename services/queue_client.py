@@ -27,7 +27,7 @@ from rq import Queue
 from config import Config
 
 _redis_client: Optional[redis.Redis] = None
-_rq_queue: Optional[Queue] = None
+_rq_queues: dict[str, Queue] = {}
 
 
 def get_redis() -> redis.Redis:
@@ -45,9 +45,14 @@ def get_redis() -> redis.Redis:
     return _redis_client
 
 
-def get_queue() -> Queue:
+def get_queue(queue_name: str | None = None) -> Queue:
     """Devuelve la cola RQ singleton del proceso actual."""
-    global _rq_queue
-    if _rq_queue is None:
-        _rq_queue = Queue(Config.RQ_QUEUE_NAME, connection=get_redis())
-    return _rq_queue
+    name = queue_name or Config.RQ_HIGH_QUEUE_NAME
+    if name not in _rq_queues:
+        _rq_queues[name] = Queue(name, connection=get_redis())
+    return _rq_queues[name]
+
+
+def get_heavy_queue() -> Queue:
+    """Cola de baja prioridad para cálculos masivos."""
+    return get_queue(Config.RQ_LOW_QUEUE_NAME)
