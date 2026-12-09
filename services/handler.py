@@ -8,7 +8,7 @@ from typing import Any
 from config import Config, is_admin_sender
 from models import CategoriaPrediccion, ProcessedMessage, Usuario
 from logic.admin import AdminCommand, handle_admin_command, parse_admin_command
-from logic.menu import handle_menu_flow
+from logic.menu import _MENU_STATES, handle_menu_flow
 from logic.ranking import generar_mensaje_ranking
 from logic.registro import handle_reg_flow
 from logic.prediccion import handle_pred_flow
@@ -33,10 +33,8 @@ _FALLBACK_TEMPLATE = (
 # Detecta "ranking" con o sin tilde, como palabra completa.
 _RE_RANKING = re.compile(r"^r[aá]nking$", re.IGNORECASE)
 
-# Estados gestionados por logic/menu.py.
-# Se evalúan antes que los prefijos para que triv_inicio / pred_inicio
-# no sean capturados por las rutas triv_ / pred_.
-_MENU_STATES = frozenset({"menu_principal", "ver_ranking", "triv_inicio", "pred_inicio"})
+# Estados del menú: ``logic.menu._MENU_STATES``. Van antes que prefijos
+# para que ``pred_inicio`` no caiga en rutas ``pred_``.
 
 _PROCESSED_MESSAGE_TTL = timedelta(hours=24)
 
@@ -440,20 +438,6 @@ def handle_message(
         clear_log_context()
 
 
-def _is_admin_text(msg_input: str, msg_from: str) -> bool:
-    """
-    Detecta mensajes cuya intención es comando admin (misma normalización
-    de WhatsApp ID que en ``handle_message``). Primera palabra exacta \"admin\"
-    para no confundir con \"administrador\".
-    """
-    if not msg_from:
-        return False
-    if not is_admin_sender(msg_from):
-        return False
-    tokens = (msg_input or "").strip().split()
-    return bool(tokens) and tokens[0].lower() == "admin"
-
-
 def _handle_user_flow(
     session: Any, msg_from: str, msg_input: str, msg_id: str, user: Usuario
 ) -> bool:
@@ -647,6 +631,17 @@ def procesar_tarea_mensaje(data: dict[str, Any]) -> None:
                     session=session,
                     admin_command=admin_command,
                 )
+
+                # Limpieza post-commit en transacción separada para no
+                # revertir la limpieza si el mensaje principal falla.
+                try:
+                    with session_scope() as cleanup_session:
+                        _cleanup_processed_messages(cleanup_session)
+                except Exception:
+                    logger.warning(
+                        "event=processed_messages.cleanup_failed",
+                        exc_info=True
+                    )
         finally:
             set_log_context(job_id=job_id, wa_id=wa_hint, user_state="")
             logger.info(

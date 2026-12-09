@@ -1,9 +1,10 @@
-import sqlite3
 import logging
+import sqlite3
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from flask import Flask, jsonify
-from sqlalchemy import event, text
+from sqlalchemy import func, text, event
 from sqlalchemy.engine import Engine
 
 from config import Config
@@ -225,6 +226,74 @@ def create_app(test_config: Optional[Dict[str, Any]] = None) -> Flask:
 
         status_code = 200 if ok else 503
         return jsonify({"status": "ok" if ok else "unavailable", "checks": checks}), status_code
+
+    @app.route("/stats")
+    def stats():
+        """Estadísticas agregadas para monitoreo (sin autenticación)."""
+        logger.info("event=stats.request")
+        try:
+            from models import (  # noqa: PLC0415
+                CategoriaPrediccion,
+                PrediccionUsuario,
+                PuntosHistorico,
+                Usuario,
+            )
+
+            today_start = datetime.now(timezone.utc).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+            today_cutoff = today_start.replace(tzinfo=None)
+
+            usuarios_registrados = (
+                db.session.query(func.count(Usuario.id))
+                .filter(Usuario.acepto_terminos.is_(True))
+                .scalar()
+                or 0
+            )
+
+            total_predicciones = (
+                db.session.query(func.count(PrediccionUsuario.id)).scalar() or 0
+            )
+
+            predicciones_hoy = (
+                db.session.query(func.count(PrediccionUsuario.id))
+                .filter(PrediccionUsuario.fecha_registro >= today_cutoff)
+                .scalar()
+                or 0
+            )
+
+            cat_rows = (
+                db.session.query(
+                    CategoriaPrediccion.estado,
+                    func.count(CategoriaPrediccion.id),
+                )
+                .group_by(CategoriaPrediccion.estado)
+                .all()
+            )
+            categorias = {str(estado): int(n) for estado, n in cat_rows}
+
+            total_puntos_otorgados = int(
+                db.session.query(
+                    func.coalesce(func.sum(PuntosHistorico.puntos), 0)
+                ).scalar()
+                or 0
+            )
+
+            return jsonify(
+                {
+                    "status": "ok",
+                    "stats": {
+                        "usuarios_registrados": int(usuarios_registrados),
+                        "total_predicciones": int(total_predicciones),
+                        "predicciones_hoy": int(predicciones_hoy),
+                        "categorias": categorias,
+                        "total_puntos_otorgados": total_puntos_otorgados,
+                    },
+                }
+            ), 200
+        except Exception as exc:
+            logger.exception("event=stats.error")
+            return jsonify({"status": "error", "detail": str(exc)}), 500
 
     return app
 

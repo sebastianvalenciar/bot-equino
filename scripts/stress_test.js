@@ -1,6 +1,14 @@
 /**
  * Prueba de carga con k6 contra POST /webhook (CSV que completa predicción en un mensaje).
  *
+ * Cómo ejecutar
+ * --------------
+ *   k6 run scripts/stress_test.js
+ *
+ * Variables de entorno:
+ *   BASE_URL          URL base sin barra final (default http://localhost:10000)
+ *   STRESS_HORSE_IDS  CSV de IDs CaballoPrediccion, tantos como puestos_a_premiar
+ *
  * Pipeline recomendado (Docker / local):
  *   1. python seed.py predicciones data_sample.json
  *   2. python scripts/seed_users.py --prediccion-carga
@@ -36,15 +44,33 @@ function stressHorseCsv() {
 }
 
 function buildWebhookPayload(fromPhone, bodyText) {
+  const ts = `${Math.floor(Date.now() / 1000)}`;
+  const mid = `wamid.k6.${exec.scenario.iterationInTest}.${ts}`;
   return {
+    object: "whatsapp_business_account",
     entry: [
       {
+        id: "WABA_K6",
         changes: [
           {
+            field: "messages",
             value: {
+              messaging_product: "whatsapp",
+              metadata: {
+                display_phone_number: "573000000000",
+                phone_number_id: "PHONE_K6",
+              },
+              contacts: [
+                {
+                  profile: { name: `K6 ${fromPhone}` },
+                  wa_id: fromPhone,
+                },
+              ],
               messages: [
                 {
                   from: fromPhone,
+                  id: mid,
+                  timestamp: ts,
                   type: "text",
                   text: { body: bodyText },
                 },

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from enum import StrEnum
 from typing import Any, Literal
@@ -10,7 +11,6 @@ from sqlalchemy import func
 from models import (
     CaballoPrediccion,
     CategoriaPrediccion,
-    EstadoGlobal,
     PrediccionUsuario,
     PreguntaTrivia,
     PuntosHistorico,
@@ -18,8 +18,11 @@ from models import (
 )
 from logic.prediccion import _obtener_etiqueta_puesto
 from logic.ranking import invalidar_cache_ranking
+from logic.trivia import _opciones_a_botones
 from services.whatsapp import enviar_mensaje
 from utils.exceptions import DomainError
+
+logger = logging.getLogger(__name__)
 
 _ACTIVA   = "✅"
 _INACTIVA = "⛔"
@@ -82,7 +85,6 @@ _RE_ACT_CAT    = re.compile(r"^admin\s+activar\s+categoria\s+(\d+)\s*$",    re.I
 _RE_ACT_PREG   = re.compile(r"^admin\s+activar\s+pregunta\s+(\d+)\s*$",     re.IGNORECASE)
 _RE_DESACT_PREG = re.compile(r"^admin\s+desactivar\s+pregunta\s+(\d+)\s*$", re.IGNORECASE)
 _RE_CERRAR_CAT = re.compile(r"^admin\s+cerrar\s+(\d+)\s*$",                 re.IGNORECASE)
-_RE_ABRIR      = re.compile(r"^admin\s+abrir(?:\s+(regular|especial))?\s*$", re.IGNORECASE)
 # "admin crear <nombre con espacios> <cantidad_entera>"
 _RE_CREAR_CAT  = re.compile(r"^admin\s+crear\s+(.+?)\s+(\d+)\s*$",          re.IGNORECASE)
 # "admin puntos <id_categoria> <n1> <n2> <n3> ..."
@@ -91,6 +93,22 @@ _RE_ANULAR_CAT = re.compile(r"^admin\s+anular\s+(\d+)\s*$",                re.IG
 _RE_LISTAR_EJEMPLARES = re.compile(
     r"^admin\s+listar\s+ejemplares\s+(\d+)\s*$", re.IGNORECASE
 )
+_RE_LANZAR_TRIVIA = re.compile(
+    r"^admin\s+lanzar\s+trivia\s+(\d+)\s*$", re.IGNORECASE
+)
+_RE_VER_PREDICCIONES = re.compile(
+    r"^admin\s+ver\s+predicciones?(?:\s+categoria)?\s+(\d+)\s*$",
+    re.IGNORECASE
+)
+_RE_ASCENDER = re.compile(
+    r"^admin\s+ascender\s+(\d+)\s*$", re.IGNORECASE
+)
+_RE_DEGRADAR = re.compile(
+    r"^admin\s+degradar\s+(\d+)\s*$", re.IGNORECASE
+)
+_RE_AGREGAR_EJEMPLARES = re.compile(
+    r"^admin\s+agregar\s+ejemplares\s+(\d+)\s+(\d+)\s*$", re.IGNORECASE
+)
 
 
 class AdminCommandName(StrEnum):
@@ -98,7 +116,6 @@ class AdminCommandName(StrEnum):
     ACTIVAR_PREGUNTA = "activar_pregunta"
     DESACTIVAR_PREGUNTA = "desactivar_pregunta"
     CERRAR_CATEGORIA = "cerrar_categoria"
-    ABRIR = "abrir"
     CREAR_CATEGORIA = "crear_categoria"
     CONFIGURAR_PUNTOS = "configurar_puntos"
     ANULAR_VEREDICTO = "anular_veredicto"
@@ -108,6 +125,12 @@ class AdminCommandName(StrEnum):
     ESTADISTICAS = "estadisticas"
     VEREDICTO = "veredicto"
     VEREDICTO_AYUDA = "veredicto_ayuda"
+    RECUPERAR_CATEGORIAS = "recuperar_categorias"
+    VER_PREDICCIONES = "ver_predicciones"
+    ASCENDER = "ascender"
+    DEGRADAR = "degradar"
+    LANZAR_TRIVIA = "lanzar_trivia"
+    AGREGAR_EJEMPLARES = "agregar_ejemplares"
     AYUDA = "ayuda"
 
 
@@ -120,7 +143,7 @@ class AdminCommand(BaseModel):
     categoria_id: StrictInt | None = Field(default=None, ge=1)
     pregunta_id: StrictInt | None = Field(default=None, ge=1)
     nombre: str | None = None
-    cantidad: StrictInt | None = Field(default=None, ge=1, le=99)
+    cantidad: StrictInt | None = Field(default=None, ge=1)
     puntos: list[StrictInt] | None = None
     veredicto: list[StrictInt] | None = None
     tipo: Literal["regular", "especial"] | None = None
@@ -237,11 +260,18 @@ def parse_admin_command(raw: str) -> AdminCommand | None:
             categoria_id=_parse_positive_int(m.group(1), "categoria_id"),
         )
 
-    m = _RE_ABRIR.match(text)
+    m = _RE_LANZAR_TRIVIA.match(text)
     if m:
         return _strict_command(
-            name=AdminCommandName.ABRIR,
-            tipo=(m.group(1) or "regular").lower(),
+            name=AdminCommandName.LANZAR_TRIVIA,
+            cantidad=_parse_positive_int(m.group(1), "puntaje_minimo"),
+        )
+
+    m = _RE_VER_PREDICCIONES.match(text)
+    if m:
+        return _strict_command(
+            name=AdminCommandName.VER_PREDICCIONES,
+            categoria_id=_parse_positive_int(m.group(1), "categoria_id"),
         )
 
     m = re.match(r"^admin\s+veredicto\s+([\d\s]+)$", text, re.IGNORECASE)
@@ -249,6 +279,27 @@ def parse_admin_command(raw: str) -> AdminCommand | None:
         return _strict_command(
             name=AdminCommandName.VEREDICTO,
             veredicto=_split_ints(m.group(1), field="veredicto", allow_zero=True),
+        )
+
+    m = _RE_ASCENDER.match(text)
+    if m:
+        return _strict_command(
+            name=AdminCommandName.ASCENDER,
+            cantidad=_parse_positive_int(m.group(1), "telefono"),
+        )
+    m = _RE_DEGRADAR.match(text)
+    if m:
+        return _strict_command(
+            name=AdminCommandName.DEGRADAR,
+            cantidad=_parse_positive_int(m.group(1), "telefono"),
+        )
+
+    m = _RE_AGREGAR_EJEMPLARES.match(text)
+    if m:
+        return _strict_command(
+            name=AdminCommandName.AGREGAR_EJEMPLARES,
+            categoria_id=_parse_positive_int(m.group(1), "numero_categoria"),
+            cantidad=_parse_positive_int(m.group(2), "cantidad_ejemplares"),
         )
 
     subcmd = " ".join(t.lower() for t in tokens[1:])
@@ -260,6 +311,8 @@ def parse_admin_command(raw: str) -> AdminCommand | None:
         return _strict_command(name=AdminCommandName.ESTADISTICAS)
     if subcmd == "veredicto":
         return _strict_command(name=AdminCommandName.VEREDICTO_AYUDA)
+    if subcmd == "recuperar categorias":
+        return _strict_command(name=AdminCommandName.RECUPERAR_CATEGORIAS)
     return _strict_command(name=AdminCommandName.AYUDA)
 
 
@@ -293,14 +346,24 @@ def handle_admin_command(
         return _anular_veredicto(session, msg_from, command.categoria_id or 0)
     if command.name == AdminCommandName.LISTAR_EJEMPLARES:
         return _listar_ejemplares(session, msg_from, command.categoria_id or 0)
+    if command.name == AdminCommandName.VER_PREDICCIONES:
+        return _ver_predicciones(session, msg_from, command.categoria_id or 0)
+    if command.name == AdminCommandName.LANZAR_TRIVIA:
+        return _lanzar_trivia(session, msg_from, command.cantidad or 0)
+    if command.name == AdminCommandName.ASCENDER:
+        return _ascender_usuario(session, msg_from, str(command.cantidad or ""))
+    if command.name == AdminCommandName.DEGRADAR:
+        return _degradar_usuario(session, msg_from, str(command.cantidad or ""))
+    if command.name == AdminCommandName.AGREGAR_EJEMPLARES:
+        return _agregar_ejemplares(
+            session, msg_from, command.categoria_id or 0, command.cantidad or 0
+        )
     if command.name == AdminCommandName.LISTAR_CATEGORIAS:
         return _listar_categorias(session, msg_from)
     if command.name == AdminCommandName.LISTAR_PREGUNTAS:
         return _listar_preguntas(session, msg_from)
     if command.name == AdminCommandName.ESTADISTICAS:
         return _estadisticas(session, msg_from)
-    if command.name == AdminCommandName.ABRIR:
-        return _abrir_predicciones(session, msg_from, command.tipo or "regular")
     if command.name == AdminCommandName.VEREDICTO:
         return _procesar_veredicto(session, msg_from, command.veredicto or [])
 
@@ -314,6 +377,9 @@ def handle_admin_command(
             "\n\n_Nota: la categoría debe estar en estado CERRADA._",
         )
         return True
+
+    if command.name == AdminCommandName.RECUPERAR_CATEGORIAS:
+        return _recuperar_categorias_atascadas(session, msg_from)
 
     return _ayuda(msg_from)
 
@@ -375,6 +441,84 @@ def _listar_ejemplares(session: Any, msg_from: str, categoria_id: int) -> bool:
     return True
 
 
+def _ver_predicciones(session: Any, msg_from: str, categoria_id: int) -> bool:
+    """
+    Muestra todas las predicciones realizadas por los usuarios en una categoría.
+    
+    Útil para que el admin revise quién ha participado antes del veredicto.
+    """
+    cat = session.get(CategoriaPrediccion, categoria_id)
+    if not cat:
+        enviar_mensaje(
+            msg_from,
+            f"⚠️ No existe ninguna categoría con ID *{categoria_id}*.\n"
+            "Usa `admin listar categorias` para ver las disponibles.",
+        )
+        return True
+    
+    # Consultar predicciones con join a Usuario
+    predicciones = (
+        session.query(PrediccionUsuario)
+        .join(Usuario, PrediccionUsuario.usuario_id == Usuario.id)
+        .filter(PrediccionUsuario.categoria_id == categoria_id)
+        .order_by(PrediccionUsuario.id.asc())
+        .all()
+    )
+    
+    if not predicciones:
+        enviar_mensaje(
+            msg_from,
+            f"📋 *Predicciones en [{categoria_id}] {cat.nombre_categoria}*\n\n"
+            "Sin predicciones aún."
+        )
+        return True
+    
+    # Mapear caballos ID → nombre
+    caballos = (
+        session.query(CaballoPrediccion)
+        .filter_by(categoria_id=categoria_id)
+        .all()
+    )
+    caballos_map = {c.id: c.nombre_caballo for c in caballos}
+    
+    # Formatear predicciones (paginación simple: máximo 10 por mensaje)
+    lineas = [f"📋 *Predicciones en [{categoria_id}] {cat.nombre_categoria}*\n"]
+    
+    for i, pred in enumerate(predicciones, start=1):
+        user = session.get(Usuario, pred.usuario_id)
+        if not user:
+            continue
+        
+        nombre = user.nombre or user.telefono
+        telefono = user.telefono
+        
+        # Decodificar secuencia de IDs
+        csv_raw = pred.secuencia_caballos or ""
+        try:
+            ids = [int(x) for x in csv_raw.split(",") if x.strip()]
+            nombres = [caballos_map.get(cid, f"ID {cid}") for cid in ids]
+            seq = " → ".join(nombres)
+        except (ValueError, AttributeError):
+            seq = csv_raw or "_(inválida)_"
+        
+        lineas.append(
+            f"{i}. *{nombre}* ({telefono})\n   {seq}"
+        )
+        
+        # Paginación: enviar cada 10 predicciones
+        if i % 10 == 0 and i < len(predicciones):
+            enviar_mensaje(msg_from, "\n".join(lineas))
+            lineas = [
+                f"📋 *Predicciones (continúa) [{categoria_id}] {cat.nombre_categoria}*\n"
+            ]
+    
+    # Enviar últimas líneas si quedaron pendientes
+    if lineas:
+        enviar_mensaje(msg_from, "\n".join(lineas))
+    
+    return True
+
+
 def _crear_categoria(session: Any, msg_from: str, nombre: str, cantidad: int) -> bool:
     """Crea una categoría con sus caballos. Detecta el tipo por el nombre."""
     if cantidad < 1 or cantidad > 99:
@@ -382,7 +526,11 @@ def _crear_categoria(session: Any, msg_from: str, nombre: str, cantidad: int) ->
             "⚠️ La cantidad de caballos debe estar entre 1 y 99.",
         )
 
-    puestos = 7 if "campeonato" in nombre.lower() else 5
+    nombre_lower = nombre.lower()
+    if any(p in nombre_lower for p in ["campeón", "campeona", "reservado"]):
+        puestos = 7
+    else:
+        puestos = 5
     tipo_txt = (
         "Gran Campeonato (7 puestos)"
         if puestos == 7
@@ -444,6 +592,17 @@ def _activar_categoria(session: Any, msg_from: str, cat_id: int) -> bool:
         f"Tipo: _{tipo_txt}_ · Puestos a predecir: *{puestos}*\n\n"
         "Los usuarios ya pueden realizar sus predicciones.",
     )
+    
+    # Notificar a todos los usuarios registrados
+    mensaje_usuarios = (
+        f"🔔 *¡Categoría abierta!*\n\n"
+        f"*{cat.nombre_categoria}*\n"
+        f"Tipo: _{tipo_txt}_\n"
+        f"Puestos a predecir: *{puestos}*\n\n"
+        "Ingresa al menú y elige *Predicción* para participar."
+    )
+    _notificar_a_todos(session, mensaje_usuarios)
+    
     return True
 
 
@@ -469,7 +628,57 @@ def _cerrar_categoria(session: Any, msg_from: str, cat_id: int) -> bool:
         "Ya no se aceptan predicciones. Ejecuta el veredicto con:\n"
         f"`admin veredicto <n1> <n2> … <n{puestos}>`",
     )
+    
+    # Notificar a todos los usuarios registrados
+    mensaje_usuarios = (
+        f"🔔 *Categoría cerrada*\n\n"
+        f"*{cat.nombre_categoria}*\n\n"
+        "Ya no se reciben predicciones. Espera el resultado."
+    )
+    _notificar_a_todos(session, mensaje_usuarios)
+    
     return True
+
+
+def _notificar_a_todos(session: Any, mensaje: str) -> None:
+    """
+    Envía un mensaje a todos los usuarios que ya aceptaron términos.
+    
+    Usado para notificar sobre eventos importantes (apertura/cierre de categorías).
+    """
+    usuarios = session.query(Usuario).filter_by(acepto_terminos=True).all()
+    
+    if not usuarios:
+        logger.info("notificar_a_todos: no hay usuarios registrados con términos aceptados")
+        return
+    
+    total = len(usuarios)
+    enviados = 0
+    fallidos = 0
+    throttle = total > 50
+    
+    for user in usuarios:
+        if not user.telefono:
+            continue
+        
+        try:
+            enviar_mensaje(user.telefono, mensaje)
+            enviados += 1
+        except Exception as exc:
+            fallidos += 1
+            logger.warning(
+                "notificar_a_todos: error enviando a %s: %s",
+                user.telefono, exc
+            )
+        
+        if throttle:
+            import time  # noqa: PLC0415
+            time.sleep(0.05)
+    
+    logger.info(
+        "notificar_a_todos: enviados=%s fallidos=%s total=%s",
+        enviados, fallidos, total
+    )
 
 
 def _configurar_puntos(
@@ -530,10 +739,13 @@ def _procesar_veredicto(session: Any, msg_from: str, lista_ganadores: list[int])
     calificación `procesar_calificacion_categoria`.
     """
     # ── 1. Categoría en estado CERRADA ───────────────────────────────────
-    categoria: CategoriaPrediccion | None = (
-        session.query(CategoriaPrediccion).filter_by(estado="CERRADA").first()
+    categorias_cerradas = (
+        session.query(CategoriaPrediccion)
+        .filter_by(estado="CERRADA")
+        .order_by(CategoriaPrediccion.id)
+        .all()
     )
-    if categoria is None:
+    if not categorias_cerradas:
         raise DomainError(
             "⚠️ No hay ninguna categoría en estado *CERRADA*.\n\n"
             "Flujo correcto:\n"
@@ -541,6 +753,14 @@ def _procesar_veredicto(session: Any, msg_from: str, lista_ganadores: list[int])
             "  2️⃣ `admin cerrar <id>` → CERRADA\n"
             "  3️⃣ `admin veredicto <n1> <n2> …` → PROCESADA",
         )
+    if len(categorias_cerradas) > 1:
+        nombres = [f"*[{c.id}]* {c.nombre_categoria}" for c in categorias_cerradas]
+        raise DomainError(
+            "⚠️ Hay *múltiples categorías* en estado CERRADA:\n"
+            + "\n".join(f"  · {n}" for n in nombres)
+            + "\n\nUsa `admin cerrar <id>` para dejar solo una en CERRADA.",
+        )
+    categoria = categorias_cerradas[0]
 
     puestos_totales = categoria.puestos_a_premiar or 5
 
@@ -823,6 +1043,37 @@ def procesar_calificacion_categoria(
                     puntos_usuario += pts
                     aciertos_por_pos[idx] += 1
 
+        # Multiplicador CABALLISTA: el doble de puntos
+        usuario = session.get(Usuario, pred.usuario_id)
+        if usuario and usuario.rol == "CABALLISTA":
+            puntos_usuario *= 2
+
+        # Notificar resultado al usuario
+        try:
+            usuario = session.get(Usuario, pred.usuario_id)
+            if usuario:
+                if puntos_usuario > 0:
+                    aciertos = sum(
+                        1 for i in range(min(len(seq_user), puestos_totales))
+                        if veredicto_ids[i] != 0 and seq_user[i] == veredicto_ids[i]
+                    )
+                    enviar_mensaje(
+                        usuario.telefono,
+                        f"🎉 *Resultado de {categoria.nombre_categoria[:80]}*\n\n"
+                        f"Acertaste *{aciertos}* de *{puestos_totales}* puestos.\n"
+                        f"Ganaste *{puntos_usuario}* pts.\n\n"
+                        f"Tu puntuación total: *{usuario.puntos_totales + puntos_usuario}* pts"
+                    )
+                else:
+                    enviar_mensaje(
+                        usuario.telefono,
+                        f"📋 *Resultado de {categoria.nombre_categoria[:80]}*\n\n"
+                        f"No acertaste ningún puesto. ¡Sigue participando!\n\n"
+                        f"Tu puntuación total: *{usuario.puntos_totales}* pts"
+                    )
+        except Exception:
+            pass
+
         if puntos_usuario > 0:
             session.add(PuntosHistorico(
                 usuario_id=pred.usuario_id,
@@ -847,10 +1098,9 @@ def procesar_calificacion_categoria(
             )
 
         if total_pred % _BATCH_SIZE == 0:
-            print(
-                f"[Calificación] Procesadas {total_pred} predicciones "
-                f"para la categoría {categoria_id}",
-                flush=True,
+            logger.info(
+                "Procesadas %s predicciones para la categoría %s",
+                total_pred, categoria_id
             )
 
     # ── 4. Detalle de auditoría por posición ─────────────────────────────
@@ -883,12 +1133,13 @@ def procesar_calificacion_categoria(
     categoria.estado = "PROCESADA"
     categoria.activa = False
 
-    invalidar_cache_ranking()
+    session.info.setdefault("after_commit_jobs", []).append(
+        invalidar_cache_ranking
+    )
 
-    print(
-        f"[Calificación] Procesadas {total_pred} predicciones "
-        f"para la categoría {categoria_id} — COMPLETADO ✓",
-        flush=True,
+    logger.info(
+        "Procesadas %s predicciones para la categoría %s — COMPLETADO",
+        total_pred, categoria_id
     )
 
     return {
@@ -978,14 +1229,14 @@ def anular_calificacion_categoria(session: Any, categoria_id: int) -> dict:
     categoria.estado = "CERRADA"
     categoria.activa = True
 
-    invalidar_cache_ranking()
+    session.info.setdefault("after_commit_jobs", []).append(
+        invalidar_cache_ranking
+    )
 
     usuarios_afectados = len(puntos_por_usuario)
-    print(
-        f"[Rollback] Categoría {categoria_id} "
-        f"('{nombre_cat}'): "
-        f"revertidos puntos de {usuarios_afectados} usuarios ✓",
-        flush=True,
+    logger.info(
+        "Rollback categoría %s ('%s'): revertidos puntos de %s usuarios",
+        categoria_id, nombre_cat, usuarios_afectados
     )
 
     # ── Notificar a los usuarios afectados ────────────────────────────
@@ -1002,16 +1253,15 @@ def anular_calificacion_categoria(session: Any, categoria_id: int) -> dict:
             enviar_mensaje(tel, _AVISO_ANULACION)
         except Exception as exc:
             errores_envio += 1
-            print(f"[Rollback] Error notificando a {tel}: {exc}", flush=True)
+            logger.warning("Error notificando a %s: %s", tel, exc)
         if _THROTTLE:
             import time  # noqa: PLC0415
             time.sleep(0.05)
 
     if errores_envio:
-        print(
-            f"[Rollback] {errores_envio}/{len(telefonos_afectados)} "
-            f"notificaciones fallaron.",
-            flush=True,
+        logger.warning(
+            "%s/%s notificaciones fallaron",
+            errores_envio, len(telefonos_afectados)
         )
 
     return {
@@ -1143,29 +1393,240 @@ def _estadisticas(session: Any, msg_from: str) -> bool:
     return True
 
 
-# ---------------------------------------------------------------------------
-# Comandos legacy (EstadoGlobal)
-# ---------------------------------------------------------------------------
+def _recuperar_categorias_atascadas(session: Any, msg_from: str) -> bool:
+    """Busca categorías EN_PROCESO huérfanas, limpia escrituras parciales y las devuelve a CERRADA."""
+    from services.queue_client import get_heavy_queue
+    from rq.registry import StartedJobRegistry
 
-def _abrir_predicciones(session: Any, msg_from: str, tipo: str) -> bool:
-    estado = _get_or_create_estado_global(session)
-    estado.apuestas_abiertas = True
-    estado.tipo_competencia = tipo
-    enviar_mensaje(msg_from, f"🚀 Predicciones ABIERTAS ({tipo}).")
+    atascadas = (
+        session.query(CategoriaPrediccion)
+        .filter_by(estado="EN_PROCESO")
+        .all()
+    )
+
+    if not atascadas:
+        enviar_mensaje(msg_from, "✅ No hay categorías atascadas en EN_PROCESO.")
+        return True
+
+    queue = get_heavy_queue()
+    registry = StartedJobRegistry(queue.name, connection=queue.connection)
+    if len(queue) > 0 or len(registry) > 0:
+        enviar_mensaje(
+            msg_from,
+            "⏳ Hay trabajos pendientes o en ejecución en la cola de veredictos. "
+            "Espera a que terminen antes de recuperar categorías."
+        )
+        return True
+
+    recuperadas = 0
+    limpiezas = 0
+    for cat in atascadas:
+        # Limpiar posibles registros huérfanos de PuntosHistorico
+        # que hayan quedado de una ejecución previa fallida.
+        huespedes = (
+            session.query(PuntosHistorico)
+            .filter_by(categoria_id=cat.id, tipo="PREDICCION")
+            .count()
+        )
+        if huespedes > 0:
+            revertir_puntos_prediccion_categoria(session, cat.id)
+            limpiezas += 1
+
+        cat.estado = "CERRADA"
+        cat.activa = False
+        recuperadas += 1
+
+    session.flush()
+
+    msg = (
+        f"🔧 *Recuperación completada:* {recuperadas} categoría(s) "
+        f"devueltas a CERRADA."
+    )
+    if limpiezas > 0:
+        msg += (
+            f"\n🧹 *Limpieza:* {limpiezas} categoría(s) tenían registros "
+            f"huérfanos en PuntosHistorico que fueron eliminados."
+        )
+    msg += "\n\nVuelve a ejecutar `admin veredicto ...` para la categoría deseada."
+    enviar_mensaje(msg_from, msg)
     return True
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+def _lanzar_trivia(session: Any, msg_from: str, puntaje_minimo: int) -> bool:
+    """Envía la trivia a todos los usuarios con puntos_totales >= puntaje_minimo."""
+    preguntas = (
+        session.query(PreguntaTrivia)
+        .filter_by(activa=True)
+        .order_by(PreguntaTrivia.id)
+        .all()
+    )
 
-def _get_or_create_estado_global(session: Any) -> EstadoGlobal:
-    estado = session.query(EstadoGlobal).first()
-    if not estado:
-        estado = EstadoGlobal()
-        session.add(estado)
-        session.flush()
-    return estado
+    if not preguntas:
+        enviar_mensaje(
+            msg_from,
+            "⚠️ No hay preguntas activas en este momento.\n"
+            "Usa `python seed.py trivia data_sample.json` para cargarlas."
+        )
+        return True
+
+    total_preguntas = len(preguntas)
+
+    usuarios = (
+        session.query(Usuario)
+        .filter(
+            Usuario.acepto_terminos == True,
+            Usuario.puntos_totales >= puntaje_minimo,
+        )
+        .all()
+    )
+
+    if not usuarios:
+        enviar_mensaje(
+            msg_from,
+            f"⚠️ No hay usuarios con {puntaje_minimo} o más puntos.\n"
+            f"Nadie recibió la trivia."
+        )
+        return True
+
+    primera_pregunta = preguntas[0]
+    opciones_botones = _opciones_a_botones(primera_pregunta.opciones)
+    errores = 0
+
+    for user in usuarios:
+        user.trivia_index = 0
+        user.trivia_score = 0
+        user.trivia_correctas = 0
+        user.paso_actual = "triv_respondiendo"
+
+        try:
+            from services.whatsapp import enviar_botones as _enviar_botones
+            _enviar_botones(
+                user.telefono,
+                f"🧠 *¡TRIVIA EN VIVO!*\n\n"
+                f"❓ *Pregunta 1/{total_preguntas}:*\n\n"
+                f"{primera_pregunta.pregunta}",
+                opciones_botones,
+            )
+        except Exception:
+            errores += 1
+
+        if len(usuarios) > 50:
+            import time
+            time.sleep(0.05)
+
+    session.flush()
+
+    enviar_mensaje(
+        msg_from,
+        f"🚀 *Trivia lanzada*\n\n"
+        f"📊 Puntaje mínimo requerido: *{puntaje_minimo}*\n"
+        f"👥 Usuarios notificados: *{len(usuarios)}*\n"
+        f"📝 Preguntas activas: *{total_preguntas}*"
+        + (f"\n⚠️ Errores de envío: *{errores}*" if errores else "")
+    )
+    return True
+
+
+def _ascender_usuario(session: Any, msg_from: str, telefono: str) -> bool:
+    """Asciende un usuario a CABALLISTA."""
+    user = session.query(Usuario).filter_by(telefono=telefono).first()
+    if not user:
+        enviar_mensaje(
+            msg_from,
+            f"⚠️ No se encontró ningún usuario con el teléfono *{telefono}*."
+        )
+        return True
+    if user.rol == "CABALLISTA":
+        enviar_mensaje(
+            msg_from,
+            f"ℹ️ El usuario *{user.nombre or telefono}* ya es CABALLISTA."
+        )
+        return True
+    user.rol = "CABALLISTA"
+    session.flush()
+    enviar_mensaje(
+        msg_from,
+        f"⬆️ *Usuario ascendido*\n\n"
+        f"👤 *{user.nombre or telefono}*\n"
+        f"📱 `{telefono}`\n"
+        f"🏅 Nuevo rol: *CABALLISTA*\n\n"
+        f"Desde ahora, sus aciertos valen el *doble*."
+    )
+    try:
+        enviar_mensaje(
+            telefono,
+            "🎉 *¡Felicitaciones!*\n\n"
+            "Has sido ascendido a *CABALLISTA*.\n"
+            "Desde ahora, todos tus aciertos en predicciones y trivia "
+            "valdrán el *doble de puntos*.\n\n"
+            "¡A seguir sumando! 🏆"
+        )
+    except Exception:
+        pass
+    return True
+
+
+def _degradar_usuario(session: Any, msg_from: str, telefono: str) -> bool:
+    """Devuelve un usuario a AFICIONADO."""
+    user = session.query(Usuario).filter_by(telefono=telefono).first()
+    if not user:
+        enviar_mensaje(
+            msg_from,
+            f"⚠️ No se encontró ningún usuario con el teléfono *{telefono}*."
+        )
+        return True
+    if user.rol != "CABALLISTA":
+        enviar_mensaje(
+            msg_from,
+            f"ℹ️ El usuario *{user.nombre or telefono}* no es CABALLISTA "
+            f"(rol actual: {user.rol or 'AFICIONADO'})."
+        )
+        return True
+    user.rol = "AFICIONADO"
+    session.flush()
+    enviar_mensaje(
+        msg_from,
+        f"⬇️ *Usuario degradado*\n\n"
+        f"👤 *{user.nombre or telefono}*\n"
+        f"📱 `{telefono}`\n"
+        f"🔄 Nuevo rol: *AFICIONADO*\n\n"
+        f"Sus aciertos vuelven a valer puntos normales."
+    )
+    try:
+        enviar_mensaje(
+            telefono,
+            "ℹ️ *Actualización de cuenta*\n\n"
+            "Tu cuenta ha vuelto a *AFICIONADO*.\n"
+            "Tus puntos acumulados no se pierden, pero los nuevos aciertos "
+            "valdrán puntos normales."
+        )
+    except Exception:
+        pass
+    return True
+
+
+def _agregar_ejemplares(session: Any, msg_from: str, numero_categoria: int, cantidad: int) -> bool:
+    if cantidad < 1 or cantidad > 99:
+        raise DomainError("La cantidad debe estar entre 1 y 99.")
+    cat = session.query(CategoriaPrediccion).filter_by(
+        numero_orden=numero_categoria
+    ).first()
+    if not cat:
+        raise DomainError(
+            f"No existe la categoría número {numero_categoria}."
+        )
+    for i in range(1, cantidad + 1):
+        session.add(CaballoPrediccion(
+            categoria_id=cat.id,
+            nombre_caballo=f"Ejemplar #{i}",
+        ))
+    session.flush()
+    enviar_mensaje(
+        msg_from,
+        f"✅ {cantidad} ejemplares agregados a la categoría "
+        f"*[{numero_categoria}] {cat.nombre_categoria}*."
+    )
+    return True
 
 
 def _ayuda(msg_from: str) -> bool:
@@ -1176,19 +1637,25 @@ def _ayuda(msg_from: str) -> bool:
         "  `admin puntos <id> <p1> <p2> …`  ← escala personalizada\n"
         "  `admin listar categorias`\n"
         "  `admin listar ejemplares <categoria_id>`  ← IDs para veredicto\n"
+        "  `admin agregar ejemplares <nro> <cant>`  ← añade caballos a categoría\n"
+        "  `admin ver predicciones <id>`  ← revisar quién ha predicho\n"
         "  `admin activar categoria <id>` → ABIERTA\n"
         "  `admin cerrar <id>`            → CERRADA\n"
         "  `admin veredicto <n1> <n2> …`  → PROCESADA\n"
         "  `admin anular <id>`            → rollback PROCESADA→CERRADA\n\n"
-        "_Si el nombre contiene 'campeonato' se crean 7 puestos; si no, 5._\n"
+        "_Si el nombre contiene *campeón*, *campeona* o *reservado*: 7 puestos. Si no: 5._\n"
         "_Escala por defecto: Regular=[50,40,30,20,10] · "
         "Gran Campeonato=[50,40,30,20,10,10,10]_\n\n"
         "*Trivia*\n"
+        "  `admin lanzar trivia <puntaje>`  ← envía trivia a usuarios con ≥ puntaje\n"
         "  `admin listar preguntas`\n"
         "  `admin activar pregunta <id>`\n"
         "  `admin desactivar pregunta <id>`\n\n"
         "*General*\n"
-        "  `admin estadisticas`"
+        "  `admin estadisticas`\n"
+        "  `admin ascender <telefono>`       ← convierte a CABALLISTA (×2 puntos)\n"
+        "  `admin degradar <telefono>`       ← vuelve a AFICIONADO\n"
+        "  `admin recuperar categorias`  ← devuelve EN_PROCESO → CERRADA"
     )
     enviar_mensaje(msg_from, texto)
     return True

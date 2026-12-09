@@ -151,11 +151,18 @@ def seed_predicciones(json_file: str) -> None:
                     sys.exit(1)
 
                 _activa = bool(cat_data.get("activa", False))
+                nombre = str(cat_data["nombre_categoria"])
+                nombre_lower = nombre.lower()
+                if any(p in nombre_lower for p in ["campeón", "campeona", "reservado"]):
+                    puestos = 7
+                else:
+                    puestos = 5
                 cat = CategoriaPrediccion(
-                    nombre_categoria = str(cat_data["nombre_categoria"]),
+                    numero_orden     = int(cat_data.get("numero_orden", 0)) or None,
+                    nombre_categoria = nombre,
                     activa           = _activa,
-                    # Coherente con logic/prediccion (sólo acepta estado ABIERTA).
                     estado           = "ABIERTA" if _activa else "PREPARADA",
+                    puestos_a_premiar = puestos,
                 )
                 db.session.add(cat)
                 db.session.flush()   # Obtiene cat.id sin cerrar la transacción

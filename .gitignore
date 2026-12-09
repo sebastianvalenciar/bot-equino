@@ -23,3 +23,20 @@ venv_wsl/
 # Docker — nunca subir datos persistentes ni overrides con secretos
 postgres_data/
 docker-compose.override.yml
+
+# SQLite WAL/SHM e instancia
+instance/
+*.db-shm
+*.db-wal
+
+# Backups, volcados y herramientas locales
+backups/
+.cursor/
+deepseek-cursor-proxy/
+.pytest_cache/
+.vscode/
+volcado_*.txt
+proyecto_completo.txt
+respaldo_cirugia_exitosa.sql
+PROJECT_CONTEXT.md
+ADMIN_GUIA.md

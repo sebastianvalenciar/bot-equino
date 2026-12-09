@@ -223,7 +223,7 @@ def test_procesar_tarea_mensaje_llama_session_remove(app, db):
 
 @pytest.mark.usefixtures("mock_whatsapp")
 def test_procesar_tarea_mensaje_exito_un_commit(app, db):
-    """El job RQ confirma una sola vez al completar exitosamente el flujo."""
+    """El job RQ confirma el mensaje y, en sesión aparte, la limpieza TTL de processed_messages."""
     payload = _wa_text("+573009990010", "hola", message_id="wamid.commit.1")
 
     with patch(
@@ -234,13 +234,13 @@ def test_procesar_tarea_mensaje_exito_un_commit(app, db):
         ) as m_rb:
             procesar_tarea_mensaje(payload)
 
-    assert m_commit.call_count == 1
+    assert m_commit.call_count == 2
     assert m_rb.call_count == 0
 
 
 @pytest.mark.usefixtures("mock_whatsapp")
 def test_procesar_tarea_mensaje_error_hace_rollback_sin_commit(app, db):
-    """Una excepción dentro del flujo marca rollback y evita commit final."""
+    """Excepción en el flujo: rollback del mensaje; la limpieza TTL sigue en otra transacción."""
     payload = _wa_text("+573009990011", "hola", message_id="wamid.rollback.1")
 
     with patch("services.handler._handle_user_flow", side_effect=RuntimeError("boom")):
@@ -252,7 +252,7 @@ def test_procesar_tarea_mensaje_error_hace_rollback_sin_commit(app, db):
             ) as m_rb:
                 procesar_tarea_mensaje(payload)
 
-    assert m_commit.call_count == 0
+    assert m_commit.call_count == 1
     assert m_rb.call_count == 1
 
 

@@ -45,3 +45,17 @@ def test_health_redis_error_returns_503(client, monkeypatch):
 
     assert resp.status_code == 503
     assert resp.get_json()["checks"]["redis"]["status"] == "error"
+
+
+def test_stats_ok(client):
+    resp = client.get("/stats")
+
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["status"] == "ok"
+    stats = body["stats"]
+    assert "usuarios_registrados" in stats
+    assert "total_predicciones" in stats
+    assert "predicciones_hoy" in stats
+    assert "categorias" in stats
+    assert "total_puntos_otorgados" in stats

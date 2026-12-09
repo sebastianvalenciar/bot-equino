@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from models import CaballoPrediccion, CategoriaPrediccion, PreguntaTrivia, Usuario
+from models import CaballoPrediccion, CategoriaPrediccion, Usuario
 from services.whatsapp import enviar_menu_principal, enviar_mensaje
+
+_MENU_STATES = frozenset({"menu_principal", "ver_ranking", "pred_inicio"})
 
 
 def handle_menu_flow(
@@ -17,7 +19,6 @@ def handle_menu_flow(
     Gestiona el menú principal y los estados de transición hacia cada dominio:
         menu_principal  – muestra el menú o despacha la opción elegida
         ver_ranking     – muestra el top 5 y regresa al menú
-        triv_inicio     – lanza la primera pregunta de trivia
         pred_inicio     – verifica si hay predicciones abiertas y las inicia
     """
     if user.paso_actual == "menu_principal":
@@ -25,9 +26,6 @@ def handle_menu_flow(
 
     if user.paso_actual == "ver_ranking":
         return _mostrar_ranking(session, msg_from, user)
-
-    if user.paso_actual == "triv_inicio":
-        return _iniciar_trivia(session, msg_from, user)
 
     if user.paso_actual == "pred_inicio":
         return _iniciar_prediccion(session, msg_from, user)
@@ -47,10 +45,6 @@ def _despachar_opcion_menu(
         user.paso_actual = "ver_ranking"
         return _mostrar_ranking(session, msg_from, user)
 
-    if msg_id == "btn_trivia":
-        user.paso_actual = "triv_inicio"
-        return _iniciar_trivia(session, msg_from, user)
-
     if msg_id == "btn_prediccion":
         user.paso_actual = "pred_inicio"
         return _iniciar_prediccion(session, msg_from, user)
@@ -68,40 +62,6 @@ def _mostrar_ranking(session: Any, msg_from: str, user: Usuario) -> bool:
 
     user.paso_actual = "menu_principal"
     enviar_menu_principal(msg_from)
-    return True
-
-
-def _iniciar_trivia(session: Any, msg_from: str, user: Usuario) -> bool:
-    """
-    Consulta preguntas activas en DB, resetea los contadores del usuario
-    y envía la primera pregunta con enviar_primera_pregunta (logic.trivia).
-    Importación diferida para evitar dependencias circulares.
-    """
-    from logic.trivia import enviar_primera_pregunta  # noqa: PLC0415
-
-    preguntas: list[PreguntaTrivia] = (
-        session.query(PreguntaTrivia)
-        .filter_by(activa=True)
-        .order_by(PreguntaTrivia.id)
-        .all()
-    )
-
-    if not preguntas:
-        enviar_mensaje(
-            msg_from,
-            "⚠️ No hay preguntas de trivia disponibles en este momento.\n"
-            "El administrador las cargará pronto.",
-        )
-        user.paso_actual = "menu_principal"
-        enviar_menu_principal(msg_from)
-        return True
-
-    user.paso_actual = "triv_respondiendo"
-    user.trivia_index = 0
-    user.trivia_score = 0
-    user.trivia_correctas = 0
-
-    enviar_primera_pregunta(msg_from, preguntas)
     return True
 
 

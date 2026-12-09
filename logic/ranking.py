@@ -19,12 +19,15 @@ El bot sigue funcionando; sólo pierde el beneficio del caché.
 from __future__ import annotations
 
 import json
+import logging
 from typing import NamedTuple
 from typing import Any
 
 from sqlalchemy import func, select
 
-from models import Usuario
+from models import PuntosHistorico, Usuario
+
+logger = logging.getLogger(__name__)
 
 _MEDALLAS = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
 _CACHE_KEY_PREFIX = "ranking:top:"
@@ -98,7 +101,7 @@ def invalidar_cache_ranking() -> None:
         keys.append(_MSG_CACHE_KEY.encode())
         r.delete(*keys)
     except Exception as exc:
-        print(f"ranking.invalidar_cache_ranking: Redis error: {exc}", flush=True)
+        logger.warning("ranking.invalidar_cache_ranking: Redis error: %s", exc)
 
 
 def obtener_top(session: Any, limite: int = 10) -> list[EntradaRanking]:
@@ -127,7 +130,7 @@ def obtener_top(session: Any, limite: int = 10) -> list[EntradaRanking]:
             if filas_cache:
                 return filas_cache
     except Exception as exc:
-        print(f"ranking.obtener_top: Redis read error (cache miss): {exc}", flush=True)
+        logger.warning("ranking.obtener_top: Redis read error (cache miss): %s", exc)
 
     # ── 2. Consulta directa sobre columna denormalizada ──────────────────
     orden = _ranking_order_by()  # mismo criterio que RANK en obtener_posicion_usuario
@@ -152,9 +155,13 @@ def obtener_top(session: Any, limite: int = 10) -> list[EntradaRanking]:
 
     # ── 3. Guardar en caché ──────────────────────────────────────────────
     try:
-        _redis().set(cache_key, json.dumps([e._asdict() for e in resultado]))
+        _redis().setex(
+            cache_key,
+            120,  # TTL de 2 minutos como respaldo
+            json.dumps([e._asdict() for e in resultado]),
+        )
     except Exception as exc:
-        print(f"ranking.obtener_top: Redis write error (cache set): {exc}", flush=True)
+        logger.warning("ranking.obtener_top: Redis write error (cache set): %s", exc)
 
     return resultado
 
@@ -181,7 +188,7 @@ def _obtener_bloque_top10(session: Any) -> tuple[str, list[EntradaRanking]]:
             if isinstance(bloque, str) and entradas:
                 return bloque, entradas
     except Exception as exc:
-        print(f"ranking._obtener_bloque_top10: Redis read error: {exc}", flush=True)
+        logger.warning("ranking._obtener_bloque_top10: Redis read error: %s", exc)
 
     # ── Generar desde DB ──────────────────────────────────────────────
     entradas = obtener_top(session, limite=10)
@@ -205,7 +212,7 @@ def _obtener_bloque_top10(session: Any) -> tuple[str, list[EntradaRanking]]:
         })
         _redis().setex(_MSG_CACHE_KEY.encode(), _MSG_TTL_SECONDS, payload)
     except Exception as exc:
-        print(f"ranking._obtener_bloque_top10: Redis write error: {exc}", flush=True)
+        logger.warning("ranking._obtener_bloque_top10: Redis write error: %s", exc)
 
     return bloque, entradas
 
@@ -228,14 +235,14 @@ def generar_mensaje_ranking(session: Any, user: "Usuario") -> str:
 
     def _linea_posicion() -> str:
         if user.puntos_totales <= 0:
-            return f"📍 *Tu posición:* N/A — *{user.puntos_totales} pts*"
+            return f"📍 *Tu posición:* N/D — *{user.puntos_totales} pts*"
         for e in entradas:
             if e.telefono == user.telefono:
                 return f"📍 *Tu posición:* {e.posicion}° — *{user.puntos_totales} pts*"
         mi_pos = obtener_posicion_usuario(session, user.id)
         if mi_pos is not None:
             return f"📍 *Tu posición:* {mi_pos.posicion}° — *{mi_pos.puntos} pts*"
-        return f"📍 *Tu posición:* N/A — *{user.puntos_totales} pts*"
+        return f"📍 *Tu posición:* N/D — *{user.puntos_totales} pts*"
 
     return f"{bloque}\n\n{_linea_posicion()}"
 
@@ -274,3 +281,15 @@ def obtener_posicion_usuario(session: Any, user_id: int) -> EntradaRanking | Non
         telefono=user.telefono,
         puntos=user.puntos_totales,
     )
+
+
+def obtener_puntos_consolidados(session: Any, usuario_id: int) -> int:
+    """Suma total de puntos históricos de un usuario desde PuntosHistorico."""
+    from sqlalchemy import func as sql_func
+
+    result = session.query(
+        sql_func.coalesce(sql_func.sum(PuntosHistorico.puntos), 0)
+    ).filter(
+        PuntosHistorico.usuario_id == usuario_id
+    ).scalar()
+    return int(result or 0)

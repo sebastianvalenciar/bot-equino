@@ -8,7 +8,6 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 # PostgreSQL JSONB en producción; SQLite (tests en memoria) usa JSON.
 _JSONB = JSONB().with_variant(JSON(), "sqlite")
-from sqlalchemy.ext.hybrid import hybrid_property
 
 from extensions import db
 
@@ -83,31 +82,8 @@ class Usuario(db.Model):
             merito_trivia.desc(),
             id.asc(),
         ),
+        db.Index("ix_usuario_buffer_categoria", "buffer_categoria_id"),
     )
-
-    # ------------------------------------------------------------------
-    # Puntuación consolidada — Única Fuente de Verdad: PuntosHistorico
-    # ------------------------------------------------------------------
-
-    @hybrid_property
-    def total_score(self) -> int:
-        """Suma en Python de todos los registros históricos del usuario."""
-        result = (
-            db.session.query(func.coalesce(func.sum(PuntosHistorico.puntos), 0))
-            .filter(PuntosHistorico.usuario_id == self.id)
-            .scalar()
-        )
-        return int(result or 0)
-
-    @total_score.expression  # type: ignore[no-redef]
-    def total_score(cls):  # noqa: N805
-        """Subquery SQL para ORDER BY / WHERE a nivel de base de datos."""
-        return (
-            select(func.coalesce(func.sum(PuntosHistorico.puntos), 0))
-            .where(PuntosHistorico.usuario_id == cls.id)
-            .correlate(cls)
-            .scalar_subquery()
-        )
 
 
 class ProcessedMessage(db.Model):
@@ -132,13 +108,6 @@ class Asociacion(db.Model):
     __tablename__ = "asociacion"
     id = db.Column(db.Integer, primary_key=True)
     nombre = db.Column(db.String(100), nullable=False, unique=True)
-
-
-class EstadoGlobal(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    categoria_activa = db.Column(db.String(100), default="Ninguna")
-    tipo_competencia = db.Column(db.String(20), default="regular")
-    apuestas_abiertas = db.Column(db.Boolean, default=False)
 
 
 class PreguntaTrivia(db.Model):
@@ -192,6 +161,7 @@ class CategoriaPrediccion(db.Model):
     """
     __tablename__ = "categoria_prediccion"
     id = db.Column(db.Integer, primary_key=True)
+    numero_orden = db.Column(db.Integer, nullable=True, unique=True)
     nombre_categoria = db.Column(db.String(150), nullable=False)
     activa = db.Column(db.Boolean, default=False, nullable=False)
     # Estados del ciclo de vida: PREPARADA | ABIERTA | CERRADA | PROCESADA

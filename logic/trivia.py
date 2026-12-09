@@ -93,6 +93,10 @@ def handle_triv_flow(
         )
     else:
         score = user.trivia_score or 0
+        aciertos = score
+        # Multiplicador CABALLISTA: el doble de puntos en trivia
+        if user.rol == "CABALLISTA":
+            score *= 2
         user.paso_actual = "menu_principal"
 
         if score > 0:
@@ -117,7 +121,9 @@ def handle_triv_flow(
             )
 
         if score > 0:
-            invalidar_cache_ranking()
+            session.info.setdefault("after_commit_jobs", []).append(
+                invalidar_cache_ranking
+            )
 
         session.flush()
         session.refresh(user)
@@ -125,7 +131,8 @@ def handle_triv_flow(
         enviar_mensaje(
             msg_from,
             f"🏁 *¡Trivia finalizada!*\n\n"
-            f"Respondiste correctamente *{score} de {total}* preguntas.\n"
+            f"Acertaste *{aciertos} de {total}* preguntas.\n"
+            f"Puntuación obtenida: *{score} pts*\n"
             f"Puntuación total acumulada: *{user.puntos_totales} pts* 🏆",
         )
         enviar_menu_principal(msg_from)

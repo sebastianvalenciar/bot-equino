@@ -1,9 +1,40 @@
 import logging
 import os
+import time
 
 import requests
+from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+
+def _post_meta(payload: dict, max_retries: int = 3) -> Optional[dict]:
+    """Envía un payload a la API de Meta con mock opcional y reintentos."""
+    mock_resp = _mock_meta_response(payload)
+    if mock_resp is not None:
+        try:
+            mock_resp.raise_for_status()
+            return mock_resp.json()
+        except Exception as exc:
+            logger.warning("event=meta.mock_failed error=%s", exc)
+            return None
+
+    url = _meta_url()
+    headers = _auth_headers()
+    for attempt in range(max_retries):
+        try:
+            response = requests.post(url, headers=headers, json=payload, timeout=10)
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.RequestException as exc:
+            logger.warning(
+                "event=meta.request_failed attempt=%s/%s error=%s",
+                attempt + 1, max_retries, exc
+            )
+            if attempt < max_retries - 1:
+                time.sleep(0.5 * (2 ** attempt))
+    logger.error("event=meta.request_permanently_failed payload=%s", payload)
+    return None
 
 
 def _mock_meta_response(payload: dict) -> requests.Response | None:
@@ -143,50 +174,19 @@ def enviar_payload_whatsapp(to_phone: str, payload: dict):
     out = dict(payload)
     out.setdefault("messaging_product", "whatsapp")
     out["to"] = to_phone
-    mock_resp = _mock_meta_response(out)
-    if mock_resp is not None:
-        try:
-            mock_resp.raise_for_status()
-            return mock_resp.json()
-        except Exception as e:
-            print(f"Error enviando payload: {e}")
-            return None
-    url = _meta_url()
-    headers = _auth_headers()
-    try:
-        response = requests.post(url, headers=headers, json=out)
-        response.raise_for_status()
-        return response.json()
-    except Exception as e:
-        print(f"Error enviando payload: {e}")
-        return None
+    return _post_meta(out)
 
 
 def enviar_mensaje(to_phone, text_body):
-    """Envía un mensaje de texto simple vía WhatsApp Business API"""
+    """Envía un mensaje de texto simple vía WhatsApp Business API."""
     payload = {
         "messaging_product": "whatsapp",
         "to": to_phone,
         "type": "text",
         "text": {"body": text_body}
     }
-    mock_resp = _mock_meta_response(payload)
-    if mock_resp is not None:
-        try:
-            mock_resp.raise_for_status()
-            return mock_resp.json()
-        except Exception as e:
-            print(f"Error enviando mensaje: {e}")
-            return None
-    url = _meta_url()
-    headers = _auth_headers()
-    try:
-        response = requests.post(url, headers=headers, json=payload)
-        response.raise_for_status()
-        return response.json()
-    except Exception as e:
-        print(f"Error enviando mensaje: {e}")
-        return None
+    return _post_meta(payload)
+
 
 def enviar_botones(to_phone, text_body, buttons):
     """
@@ -196,9 +196,8 @@ def enviar_botones(to_phone, text_body, buttons):
         id     – identificador que llega de vuelta en button_reply.id
         titulo – texto visible en el botón (máx. 20 caracteres, límite de Meta)
     """
-    # Construcción de botones para la API de Meta
     button_objs = []
-    for btn_id, btn_title in buttons[:3]:   # Meta permite máximo 3 botones
+    for btn_id, btn_title in buttons[:3]:
         button_objs.append({
             "type": "reply",
             "reply": {
@@ -217,24 +216,7 @@ def enviar_botones(to_phone, text_body, buttons):
             "action": {"buttons": button_objs}
         }
     }
-
-    mock_resp = _mock_meta_response(payload)
-    if mock_resp is not None:
-        try:
-            mock_resp.raise_for_status()
-            return mock_resp.json()
-        except Exception as e:
-            print(f"Error enviando botones: {e}")
-            return None
-    url = _meta_url()
-    headers = _auth_headers()
-    try:
-        response = requests.post(url, headers=headers, json=payload)
-        response.raise_for_status()
-        return response.json()
-    except Exception as e:
-        print(f"Error enviando botones: {e}")
-        return None
+    return _post_meta(payload)
 
 
 def enviar_lista(
@@ -270,23 +252,7 @@ def enviar_lista(
             },
         },
     }
-    mock_resp = _mock_meta_response(payload)
-    if mock_resp is not None:
-        try:
-            mock_resp.raise_for_status()
-            return mock_resp.json()
-        except Exception as e:
-            print(f"Error enviando lista: {e}")
-            return None
-    url = _meta_url()
-    headers = _auth_headers()
-    try:
-        response = requests.post(url, headers=headers, json=payload)
-        response.raise_for_status()
-        return response.json()
-    except Exception as e:
-        print(f"Error enviando lista: {e}")
-        return None
+    return _post_meta(payload)
 
 
 def enviar_lista_paginada(
@@ -356,31 +322,16 @@ def enviar_lista_paginada(
         },
     }
 
-    mock_resp = _mock_meta_response(payload)
-    if mock_resp is not None:
-        try:
-            mock_resp.raise_for_status()
-        except Exception as exc:
-            print(f"[whatsapp] Error enviando lista paginada (pág. {page}): {exc}", flush=True)
-        return
-
-    url = _meta_url()
-    headers = _auth_headers()
-    try:
-        response = requests.post(url, headers=headers, json=payload)
-        response.raise_for_status()
-    except Exception as exc:
-        print(f"[whatsapp] Error enviando lista paginada (pág. {page}): {exc}", flush=True)
+    _post_meta(payload)
 
 
 def enviar_menu_principal(to_phone: str) -> None:
-    """Envía el menú principal de la Feria Equina con las 3 opciones de acción."""
+    """Envía el menú principal de la Feria Equina con las opciones de acción."""
     enviar_botones(
         to_phone,
         "🐴 *Menú Principal*\n¿Qué deseas hacer?",
         [
             ("btn_ranking",    "🏆 Ranking"),
-            ("btn_trivia",     "Mide tu conocimiento"),
             ("btn_prediccion", "¿Quién ganará?"),
         ],
     )
